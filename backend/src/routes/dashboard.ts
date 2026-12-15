@@ -199,6 +199,19 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
     const excluirPrevisao = company.businessRules?.financeiro?.ignorarPrevisoes ?? true;
     const moduloFinanceiro = company.businessRules?.financeiro?.moduloAtivo || 'AMBOS';
     const exibirRecebimentos = company.businessRules?.financeiro?.exibirRecebimentos !== false;
+    const codCaixaConfig = company.businessRules?.financeiro?.codCaixa?.trim() || undefined;
+    const nomeCaixaConfig = company.businessRules?.financeiro?.nomeCaixa?.trim() || undefined;
+
+    // Permissão por cargo para visualizar movimentação do caixa (admin sempre autorizado)
+    const userRole = req.user?.role;
+    const podeVerCaixa =
+      !userRole || userRole === 'admin'
+        ? true
+        : userRole === 'diretor'
+          ? (company.businessRules?.roles_permissions?.diretor?.ver_caixa ?? true)
+          : userRole === 'gerente'
+            ? (company.businessRules?.roles_permissions?.gerente?.ver_caixa ?? true)
+            : (company.businessRules?.roles_permissions?.vendedor?.ver_caixa ?? false);
 
     // Checagem de quais cards estão habilitados para a empresa
     const isCardAtivo = (id: string) => {
@@ -272,12 +285,13 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
           }).catch(() => [])
         : Promise.resolve([]),
 
-      financeiroAtivo && exibirRecebimentos
+      financeiroAtivo && exibirRecebimentos && podeVerCaixa
         ? manager.sendQuery(companyId, 'consultar_recebimentos_formas_pagamento', {
             period,
             dataInicio,
             dataFim,
             consolidado: true,
+            codCaixa: codCaixaConfig,
           }).catch(() => [])
         : Promise.resolve(null),
     ]);
@@ -339,65 +353,145 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
       }
     }
 
-    // Processamento do Breakdown de Formas de Pagamento (Recebimentos Baixados - FLAN)
+    // Processamento do Breakdown de Formas de Pagamento (Movimentação do Caixa - FEXTRATO)
     let paymentBreakdown: DashboardPaymentBreakdownDTO | undefined = undefined;
-    if (financeiroAtivo && exibirRecebimentos && Array.isArray(paymentMethodsData)) {
+    if (financeiroAtivo && exibirRecebimentos && podeVerCaixa && Array.isArray(paymentMethodsData)) {
       const formasSelecionadas = company.businessRules?.financeiro?.formasPagamentoSelecionadas;
       const agruparOutras = company.businessRules?.financeiro?.agruparOutrasFormas !== false;
 
       let totalGeralRecebido = 0;
       let totalGeralTitulos = 0;
-      const itemsMap = new Map<string, { codforma: string; nomeForma: string; totalRecebido: number; quantidade: number }>();
-      let outrasTotal = 0;
-      let outrasQtd = 0;
+      let totalGeralSaidas = 0;
+      let totalQtdSaidas = 0;
+      const itemsMap = new Map<
+        string,
+        {
+          codforma: string;
+          nomeForma: string;
+          totalEntradas: number;
+          totalSaidas: number;
+          qtdEntradas: number;
+          qtdSaidas: number;
+        }
+      >();
+      let outrasEntradas = 0;
+      let outrasSaidas = 0;
+      let outrasQtdEntradas = 0;
+      let outrasQtdSaidas = 0;
 
       for (const row of paymentMethodsData) {
+        const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
         const cod = String(row.CODFORMA || '').trim();
         const nome = String(row.NOME_FORMA || 'Outras Formas').trim();
-        const valor = Number(row.TOTAL_RECEBIDO || 0);
+        const valorRaw = Number(row.TOTAL_RECEBIDO || 0);
         const qtd = Number(row.QTD_RECEBIMENTOS || 0);
+        const isSaida = tipoRow !== 'D' || valorRaw < 0;
+        const absValor = Math.abs(valorRaw);
 
-        totalGeralRecebido += valor;
-        totalGeralTitulos += qtd;
+        if (isSaida) {
+          totalGeralSaidas += absValor;
+          totalQtdSaidas += qtd;
+        } else {
+          totalGeralRecebido += absValor;
+          totalGeralTitulos += qtd;
+        }
 
         const isSelected = !formasSelecionadas || formasSelecionadas.length === 0 || formasSelecionadas.includes(cod);
 
         if (isSelected) {
           const key = cod || 'SEM_FORMA';
-          const existing = itemsMap.get(key) || { codforma: cod, nomeForma: nome, totalRecebido: 0, quantidade: 0 };
-          existing.totalRecebido += valor;
-          existing.quantidade += qtd;
+          const existing = itemsMap.get(key) || {
+            codforma: cod,
+            nomeForma: nome,
+            totalEntradas: 0,
+            totalSaidas: 0,
+            qtdEntradas: 0,
+            qtdSaidas: 0,
+          };
+          if (isSaida) {
+            existing.totalSaidas += absValor;
+            existing.qtdSaidas += qtd;
+          } else {
+            existing.totalEntradas += absValor;
+            existing.qtdEntradas += qtd;
+          }
           itemsMap.set(key, existing);
         } else {
-          outrasTotal += valor;
-          outrasQtd += qtd;
+          if (isSaida) {
+            outrasSaidas += absValor;
+            outrasQtdSaidas += qtd;
+          } else {
+            outrasEntradas += absValor;
+            outrasQtdEntradas += qtd;
+          }
         }
       }
 
-      const breakdownItems: DashboardPaymentMethodItemDTO[] = Array.from(itemsMap.values()).map((it) => ({
+      const rawItems = Array.from(itemsMap.values()).map((it) => ({
         codforma: it.codforma,
         nomeForma: it.nomeForma,
-        totalRecebido: it.totalRecebido,
-        quantidade: it.quantidade,
-        percentual: totalGeralRecebido > 0 ? Number(((it.totalRecebido / totalGeralRecebido) * 100).toFixed(1)) : 0,
+        totalRecebido: it.totalEntradas,
+        totalSaidas: it.totalSaidas,
+        saldoLiquido: it.totalEntradas - it.totalSaidas,
+        quantidade: it.qtdEntradas + it.qtdSaidas,
+        qtdEntradas: it.qtdEntradas,
+        qtdSaidas: it.qtdSaidas,
       }));
 
-      // Ordenar por maior volume recebido
-      breakdownItems.sort((a, b) => b.totalRecebido - a.totalRecebido);
-
-      if (agruparOutras && outrasTotal > 0) {
-        breakdownItems.push({
+      if (agruparOutras && (outrasEntradas > 0 || outrasSaidas > 0)) {
+        rawItems.push({
           codforma: 'OUTRAS',
           nomeForma: 'Outras Formas',
-          totalRecebido: outrasTotal,
-          quantidade: outrasQtd,
-          percentual: totalGeralRecebido > 0 ? Number(((outrasTotal / totalGeralRecebido) * 100).toFixed(1)) : 0,
+          totalRecebido: outrasEntradas,
+          totalSaidas: outrasSaidas,
+          saldoLiquido: outrasEntradas - outrasSaidas,
+          quantidade: outrasQtdEntradas + outrasQtdSaidas,
+          qtdEntradas: outrasQtdEntradas,
+          qtdSaidas: outrasQtdSaidas,
         });
       }
 
+      // Base de percentual: soma dos saldos positivos por forma (ou entradas caso saldo líquido seja <= 0)
+      const totalPositiveSaldo = rawItems.reduce((acc, it) => acc + Math.max(0, it.saldoLiquido), 0);
+
+      const breakdownItems: DashboardPaymentMethodItemDTO[] = rawItems.map((it) => ({
+        ...it,
+        percentual:
+          totalPositiveSaldo > 0 && it.saldoLiquido > 0
+            ? Number(((it.saldoLiquido / totalPositiveSaldo) * 100).toFixed(1))
+            : 0,
+      }));
+
+      // Ordenar por maior saldo líquido (mantendo Outras Formas por último)
+      breakdownItems.sort((a, b) => {
+        if (a.codforma === 'OUTRAS') return 1;
+        if (b.codforma === 'OUTRAS') return -1;
+        return (b.saldoLiquido ?? b.totalRecebido) - (a.saldoLiquido ?? a.totalRecebido);
+      });
+
+      // Resolve código e nome do caixa exibido
+      const distinctCaixas = Array.from(
+        new Set(
+          paymentMethodsData
+            .map((r: any) => String(r.CODCAIXA || '').trim())
+            .filter((c: string) => Boolean(c))
+        )
+      );
+      const resolvedCodCaixa = codCaixaConfig || (distinctCaixas.length === 1 ? distinctCaixas[0] : undefined);
+      const matchedCaixaRow = resolvedCodCaixa
+        ? paymentMethodsData.find((r: any) => String(r.CODCAIXA || '').trim() === resolvedCodCaixa)
+        : undefined;
+      const resolvedNomeCaixa =
+        nomeCaixaConfig || (matchedCaixaRow?.NOME_CAIXA ? String(matchedCaixaRow.NOME_CAIXA).trim() : undefined);
+
       paymentBreakdown = {
+        codCaixa: resolvedCodCaixa,
+        nomeCaixa: resolvedNomeCaixa,
         totalRecebido: totalGeralRecebido,
         totalTitulos: totalGeralTitulos,
+        totalSaidas: totalGeralSaidas,
+        qtdSaidas: totalQtdSaidas,
+        saldoLiquido: totalGeralRecebido - totalGeralSaidas,
         items: breakdownItems,
       };
     }
@@ -612,31 +706,57 @@ dashboardRouter.get('/details', async (req: Request, res: Response) => {
         });
       }
 
+      const userRole = req.user?.role;
+      const podeVerCaixa =
+        !userRole || userRole === 'admin'
+          ? true
+          : userRole === 'diretor'
+            ? (company.businessRules?.roles_permissions?.diretor?.ver_caixa ?? true)
+            : userRole === 'gerente'
+              ? (company.businessRules?.roles_permissions?.gerente?.ver_caixa ?? true)
+              : (company.businessRules?.roles_permissions?.vendedor?.ver_caixa ?? false);
+
+      if (!podeVerCaixa) {
+        return res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Seu perfil não possui permissão para visualizar a conferência de caixa.',
+        });
+      }
+
       const codForma = (req.query.codForma as string | undefined)?.trim();
       const formasSelecionadas = company.businessRules?.financeiro?.formasPagamentoSelecionadas;
+      const codCaixaConfig = company.businessRules?.financeiro?.codCaixa?.trim() || undefined;
+      const nomeCaixaConfig = company.businessRules?.financeiro?.nomeCaixa?.trim() || undefined;
+
       const rows = await manager.sendQuery(companyId, 'consultar_recebimentos_formas_pagamento', {
         period,
         dataInicio,
         dataFim,
         consolidado: false,
+        codCaixa: codCaixaConfig,
         codForma: codForma || undefined,
         formasMarcadas: formasSelecionadas,
         limite: 1000,
       });
 
-      let settled: DashboardSettledItemDTO[] = (rows || []).map((r: any) => ({
-        idLan: Number(r.IDLAN),
-        numeroDocumento: r.NUMERODOCUMENTO ? String(r.NUMERODOCUMENTO).trim() : undefined,
-        parcela: r.PARCELA ? String(r.PARCELA).trim() : undefined,
-        codForma: r.CODFORMA ? String(r.CODFORMA).trim() : undefined,
-        nomeForma: String(r.NOME_FORMA || 'Não Identificado').trim(),
-        nomeCliente: String(r.NOMECLIENTE || 'Diversos').trim(),
-        historico: r.HISTORICO ? String(r.HISTORICO).trim() : undefined,
-        dataBaixa: r.DATABAIXA ? String(r.DATABAIXA).split('T')[0] : '',
-        valorOriginal: Number(r.VALORORIGINAL || 0),
-        valorBaixado: Number(r.VALORBAIXADO || 0),
-        statusLan: String(r.STATUSLAN || 'B').trim(),
-      }));
+      let settled: DashboardSettledItemDTO[] = (rows || []).map((r: any) => {
+        const historicoRaw = r.HISTORICO ? String(r.HISTORICO).trim() : 'Lançamento em Caixa';
+        return {
+          idLan: Number(r.IDEXTRATO ?? r.IDLAN ?? 0),
+          codCaixa: r.CODCAIXA ? String(r.CODCAIXA).trim() : codCaixaConfig,
+          nomeCaixa: r.NOME_CAIXA ? String(r.NOME_CAIXA).trim() : nomeCaixaConfig,
+          codForma: r.CODFORMA ? String(r.CODFORMA).trim() : undefined,
+          nomeForma: String(r.NOME_FORMA || 'Não Identificado').trim(),
+          nomeCliente: historicoRaw,
+          historico: undefined,
+          dataBaixa: r.DATA ? String(r.DATA).split('T')[0] : '',
+          dataDigitacao: r.DATADIGITACAO ? String(r.DATADIGITACAO) : undefined,
+          compensado: r.COMPENSADO === 'T' || r.COMPENSADO === true,
+          valorOriginal: Number(r.VALOR ?? r.VALORORIGINAL ?? 0),
+          valorBaixado: Number(r.VALOR ?? r.VALORBAIXADO ?? 0),
+          statusLan: String(r.TIPO || 'D').trim(),
+        };
+      });
 
       // Filtro local por busca textual se houver
       if (busca) {
@@ -644,19 +764,31 @@ dashboardRouter.get('/details', async (req: Request, res: Response) => {
         settled = settled.filter(
           (item) =>
             item.nomeCliente.toLowerCase().includes(query) ||
-            (item.numeroDocumento && item.numeroDocumento.toLowerCase().includes(query)) ||
             (item.nomeForma && item.nomeForma.toLowerCase().includes(query)) ||
-            (item.historico && item.historico.toLowerCase().includes(query))
+            String(item.idLan).includes(query)
         );
       }
 
-      const totalValor = settled.reduce((acc, curr) => acc + curr.valorBaixado, 0);
+      const totalEntradas = settled
+        .filter((item) => item.statusLan === 'D' && item.valorBaixado >= 0)
+        .reduce((acc, curr) => acc + curr.valorBaixado, 0);
+      const totalSaidas = settled
+        .filter((item) => item.statusLan !== 'D' || item.valorBaixado < 0)
+        .reduce((acc, curr) => acc + Math.abs(curr.valorBaixado), 0);
+      const saldoLiquido = totalEntradas - totalSaidas;
+      const resolvedNomeCaixa =
+        nomeCaixaConfig || (codCaixaConfig ? settled.find((s) => s.codCaixa === codCaixaConfig)?.nomeCaixa : undefined);
 
       const response: DashboardDetailsResponseDTO = {
         tipo,
         period,
+        codCaixa: codCaixaConfig,
+        nomeCaixa: resolvedNomeCaixa,
+        totalEntradas,
+        totalSaidas,
+        saldoLiquido,
         count: settled.length,
-        totalValor,
+        totalValor: saldoLiquido,
         settled,
       };
       return res.json(response);

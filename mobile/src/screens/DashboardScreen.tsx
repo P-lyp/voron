@@ -27,6 +27,7 @@ import {
   CardProdutos,
   DashboardSkeleton,
   DashboardDetailSheet,
+  CaixaDetailSheet,
 } from '../components/dashboard/index.js';
 
 interface DashboardScreenProps {
@@ -56,7 +57,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 }) => {
   const [isPeriodSheetOpen, setIsPeriodSheetOpen] = useState(false);
   const [detailSheetType, setDetailSheetType] = useState<DashboardDetailType | null>(null);
-  const [detailSheetCodForma, setDetailSheetCodForma] = useState<string | undefined>(undefined);
+  const [isCaixaSheetOpen, setIsCaixaSheetOpen] = useState(false);
+  const [caixaInitialCodForma, setCaixaInitialCodForma] = useState<string | undefined>(undefined);
 
   // Configuração modular e ordenada dos cards por empresa (Hoisted Hooks para cumprir rigorosamente as Rules of Hooks)
   const cardsConfig = data?.cardsConfig || DEFAULT_DASHBOARD_CARDS;
@@ -297,16 +299,14 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   isPeriodLoading={isPeriodLoading}
                   paymentBreakdown={data?.paymentBreakdown}
                   onOpenReceber={() => {
-                    setDetailSheetCodForma(undefined);
                     setDetailSheetType('receber');
                   }}
                   onOpenPagar={() => {
-                    setDetailSheetCodForma(undefined);
                     setDetailSheetType('pagar');
                   }}
                   onOpenRecebimentosForma={(codForma) => {
-                    setDetailSheetCodForma(codForma);
-                    setDetailSheetType('recebimentos_formas');
+                    setCaixaInitialCodForma(codForma);
+                    setIsCaixaSheetOpen(true);
                   }}
                 />
               );
@@ -355,16 +355,34 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         }}
       />
 
-      {/* Drawer / Bottom Sheet de Detalhamento dos Cards (Drill-Down) */}
+      {/* Drawer / Bottom Sheet de Detalhamento dos Cards (Faturamento, Orçamentos, A Receber/A Pagar) */}
       {detailSheetType && (
         <DashboardDetailSheet
           isOpen={Boolean(detailSheetType)}
           onClose={() => {
             setDetailSheetType(null);
-            setDetailSheetCodForma(undefined);
           }}
           initialType={detailSheetType}
-          initialCodForma={detailSheetCodForma}
+          period={period}
+          customStartDate={customStartDate}
+          customEndDate={customEndDate}
+          periodLabel={periodLabel}
+          isPrivacyMode={isPrivacyMode}
+          companyId={companyId}
+        />
+      )}
+
+      {/* Drawer Dedicado de Conferência de Caixa (Entradas & Saídas da FEXTRATO) */}
+      {isCaixaSheetOpen && (
+        <CaixaDetailSheet
+          isOpen={isCaixaSheetOpen}
+          onClose={() => {
+            setIsCaixaSheetOpen(false);
+            setCaixaInitialCodForma(undefined);
+          }}
+          initialCodForma={caixaInitialCodForma}
+          codCaixa={data?.paymentBreakdown?.codCaixa}
+          nomeCaixa={data?.paymentBreakdown?.nomeCaixa}
           period={period}
           customStartDate={customStartDate}
           customEndDate={customEndDate}

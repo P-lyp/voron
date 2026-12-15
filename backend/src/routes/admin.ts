@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { CompanyService } from '../services/companyService.js';
 import { AgentManager } from '../gateway/agentManager.js';
-import { ErpTipoMovimentoDTO, ErpVendedorDTO, ErpFormaPagamentoDTO, UserRole } from '@ai-db/shared';
+import { ErpTipoMovimentoDTO, ErpVendedorDTO, ErpFormaPagamentoDTO, ErpCaixaDTO, ErpTipoDocumentoDTO, UserRole } from '@ai-db/shared';
 import { authenticateToken, requireAdmin } from '../middleware/authMiddleware.js';
 
 export const adminRouter = Router();
@@ -199,6 +199,58 @@ adminRouter.get('/companies/:slug/erp-formas-pagamento', async (req: Request, re
       : [];
 
     return res.json({ success: true, count: formas.length, data: formas });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 7b. Buscar caixas cadastrados no Firebird do cliente (FCAIXA)
+adminRouter.get('/companies/:slug/erp-caixas', async (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug;
+    if (!agentManager.isAgentOnline(slug)) {
+      return res.status(503).json({
+        error: 'O agente local da empresa está offline. Conecte o servidor da loja para consultar os caixas.',
+      });
+    }
+
+    const rows = await agentManager.sendQuery(slug, 'consultar_caixas_erp', {}, 10000);
+    const caixas: ErpCaixaDTO[] = Array.isArray(rows)
+      ? rows.map((r: any) => ({
+          codcaixa: String(r.CODCAIXA || '').trim(),
+          descricao: String(r.DESCRICAO || '').trim(),
+          inativo: r.INATIVO,
+        }))
+      : [];
+
+    return res.json({ success: true, count: caixas.length, data: caixas });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 7c. Buscar tipos de documento cadastrados no Firebird do cliente (FTIPODOC)
+adminRouter.get('/companies/:slug/erp-tipos-documento', async (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug;
+    if (!agentManager.isAgentOnline(slug)) {
+      return res.status(503).json({
+        error: 'O agente local da empresa está offline. Conecte o servidor da loja para consultar os tipos de documento.',
+      });
+    }
+
+    const rows = await agentManager.sendQuery(slug, 'consultar_tipos_documento_erp', {}, 10000);
+    const tipos: ErpTipoDocumentoDTO[] = Array.isArray(rows)
+      ? rows.map((r: any) => ({
+          codtipodoc: String(r.CODTIPODOC || '').trim(),
+          descricao: String(r.DESCRICAO || '').trim(),
+          pagrec: r.PAGREC ? String(r.PAGREC).trim() : null,
+          classificacao: r.CLASSIFICACAO ? String(r.CLASSIFICACAO).trim() : null,
+          inativo: r.INATIVO,
+        }))
+      : [];
+
+    return res.json({ success: true, count: tipos.length, data: tipos });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

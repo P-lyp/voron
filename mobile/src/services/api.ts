@@ -17,6 +17,8 @@ import {
   AppNotificationDTO,
   NotificationFilterDTO,
   ErpFormaPagamentoDTO,
+  ErpCaixaDTO,
+  ErpTipoDocumentoDTO,
 } from '@ai-db/shared';
 import { supabase } from './supabase.js';
 
@@ -315,6 +317,24 @@ export async function fetchErpFormasPagamento(slug: string): Promise<{ success: 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Erro ao consultar formas de pagamento do ERP');
+  }
+  return res.json();
+}
+
+export async function fetchErpCaixas(slug: string): Promise<{ success: boolean; count: number; data: ErpCaixaDTO[] }> {
+  const res = await authFetch(`${API_BASE}/admin/companies/${encodeURIComponent(slug)}/erp-caixas`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao consultar caixas do ERP');
+  }
+  return res.json();
+}
+
+export async function fetchErpTiposDocumento(slug: string): Promise<{ success: boolean; count: number; data: ErpTipoDocumentoDTO[] }> {
+  const res = await authFetch(`${API_BASE}/admin/companies/${encodeURIComponent(slug)}/erp-tipos-documento`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao consultar tipos de documento do ERP');
   }
   return res.json();
 }

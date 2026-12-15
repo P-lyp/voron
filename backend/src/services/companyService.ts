@@ -32,6 +32,7 @@ export const DEFAULT_BUSINESS_RULES: BusinessRules = {
       ver_orcamentos_todos: true,
       ver_financeiro_receber: true,
       ver_financeiro_pagar: true,
+      ver_caixa: true,
       copilot_escopo: 'total',
     },
     gerente: {
@@ -40,6 +41,7 @@ export const DEFAULT_BUSINESS_RULES: BusinessRules = {
       ver_orcamentos_todos: true,
       ver_financeiro_receber: true,
       ver_financeiro_pagar: false,
+      ver_caixa: true,
       copilot_escopo: 'loja',
     },
     vendedor: {
@@ -48,6 +50,7 @@ export const DEFAULT_BUSINESS_RULES: BusinessRules = {
       ver_orcamentos_todos: false,
       ver_financeiro_receber: false,
       ver_financeiro_pagar: false,
+      ver_caixa: false,
       copilot_escopo: 'individual',
     },
   },

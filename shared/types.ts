@@ -17,6 +17,8 @@ export type ToolName =
   | 'cadastrar_cliente_erp'
   | 'consultar_clientes_erp'
   | 'consultar_formas_pagamento_erp'
+  | 'consultar_caixas_erp'
+  | 'consultar_tipos_documento_erp'
   | 'consultar_recebimentos_formas_pagamento'
   | 'executar_consulta_leitura_segura';
 
@@ -154,17 +156,40 @@ export interface ErpFormaPagamentoDTO {
   inativo?: string | boolean | null;
 }
 
+export interface ErpCaixaDTO {
+  codcaixa: string;
+  descricao: string;
+  inativo?: string | boolean | null;
+}
+
+export interface ErpTipoDocumentoDTO {
+  codtipodoc: string;
+  descricao: string;
+  pagrec?: string | null;
+  classificacao?: string | null;
+  inativo?: string | boolean | null;
+}
+
 export interface DashboardPaymentMethodItemDTO {
   codforma: string;
   nomeForma: string;
   totalRecebido: number;
+  totalSaidas?: number;
+  saldoLiquido?: number;
   quantidade: number;
+  qtdEntradas?: number;
+  qtdSaidas?: number;
   percentual: number;
 }
 
 export interface DashboardPaymentBreakdownDTO {
+  codCaixa?: string;
+  nomeCaixa?: string;
   totalRecebido: number;
   totalTitulos: number;
+  totalSaidas?: number;
+  qtdSaidas?: number;
+  saldoLiquido?: number;
   items: DashboardPaymentMethodItemDTO[];
 }
 
@@ -208,16 +233,20 @@ export interface DashboardFinancialItemDTO {
   statusLan: string;
 }
 
-// Lançamentos Baixados / Quitados (Conferência de Caixa)
+// Lançamentos de Entrada em Caixa (FEXTRATO - Conferência de Caixa)
 export interface DashboardSettledItemDTO {
   idLan: number;
   numeroDocumento?: string;
   parcela?: string;
   codForma?: string;
   nomeForma?: string;
+  codCaixa?: string;
+  nomeCaixa?: string;
   nomeCliente: string;
   historico?: string;
   dataBaixa: string;
+  dataDigitacao?: string;
+  compensado?: boolean;
   valorOriginal: number;
   valorBaixado: number;
   statusLan: string;
@@ -227,6 +256,11 @@ export interface DashboardDetailsResponseDTO {
   tipo: DashboardDetailType;
   period: DashboardPeriod;
   periodLabel?: string;
+  codCaixa?: string;
+  nomeCaixa?: string;
+  totalEntradas?: number;
+  totalSaidas?: number;
+  saldoLiquido?: number;
   count: number;
   totalValor: number;
   orders?: DashboardOrderItemDTO[];
@@ -349,6 +383,7 @@ export interface RolePermissions {
   ver_orcamentos_todos: boolean;
   ver_financeiro_receber: boolean;
   ver_financeiro_pagar: boolean;
+  ver_caixa?: boolean;
   copilot_escopo: 'total' | 'loja' | 'individual';
 }
 
@@ -416,6 +451,8 @@ export interface BusinessRules {
     tiposDocumento: string[];
     ignorarPrevisoes: boolean;
     exibirRecebimentos?: boolean;
+    codCaixa?: string;
+    nomeCaixa?: string;
     formasPagamentoSelecionadas?: string[];
     agruparOutrasFormas?: boolean;
   };

@@ -686,27 +686,55 @@ def handle_tool(tool_name, params):
         """
         return execute_query(sql)
 
+    elif tool_name == "consultar_caixas_erp":
+        sql = """
+            SELECT
+                TRIM(c.CODCAIXA) AS CODCAIXA,
+                TRIM(c.DESCRICAO) AS DESCRICAO,
+                c.INATIVO
+            FROM FCAIXA c
+            WHERE (c.INATIVO IS NULL OR c.INATIVO = 'F')
+            ORDER BY c.CODCAIXA ASC
+        """
+        return execute_query(sql)
+
+    elif tool_name == "consultar_tipos_documento_erp":
+        sql = """
+            SELECT
+                TRIM(CODTIPODOC) AS CODTIPODOC,
+                TRIM(DESCRICAO) AS DESCRICAO,
+                TRIM(PAGREC) AS PAGREC,
+                TRIM(CLASSIFICACAO) AS CLASSIFICACAO,
+                INATIVO
+            FROM FTIPODOC
+            WHERE (INATIVO = 'F' OR INATIVO IS NULL)
+            ORDER BY CODTIPODOC ASC
+        """
+        return execute_query(sql)
+
     elif tool_name == "consultar_recebimentos_formas_pagamento":
         data_inicio, data_fim = resolve_period_dates(params, is_financeiro=False)
         consolidado = params.get("consolidado", True)
         if isinstance(consolidado, str):
             consolidado = consolidado.lower() in ("true", "1", "s", "sim")
         cod_forma_filtro = params.get("codForma")
+        cod_caixa_filtro = params.get("codCaixa")
 
+        # Consulta na tabela FEXTRATO (entradas 'D', saídas 'S' e transferências 'T' no caixa)
         conditions = [
-            "FLAN.PAGREC = 'R'",
-            "FLAN.STATUSLAN IN ('B')",
-            "(COALESCE(FTIPODOC.CLASSIFICACAO, '') NOT IN ('P', 'V'))",
-            "(COALESCE(FLAN.INATIVO, 'F') = 'F')",
-            "((FTIPODOC.CLASSIFICACAO <> 'A' OR FTIPODOC.CLASSIFICACAO IS NULL) OR (FLAN.IDBAIXAPARCIAL IS NULL OR FLAN.IDBAIXAPARCIAL = 0))"
+            "(C.INATIVO IS NULL OR C.INATIVO = 'F')"
         ]
         sql_params = []
 
+        if cod_caixa_filtro and str(cod_caixa_filtro).strip():
+            conditions.append("TRIM(E.CODCAIXA) = ?")
+            sql_params.append(str(cod_caixa_filtro).strip())
+
         if data_inicio and data_fim:
-            conditions.append("FLAN.DATABAIXA BETWEEN ? AND ?")
+            conditions.append("E.DATA BETWEEN ? AND ?")
             sql_params.extend([data_inicio, data_fim])
         elif data_inicio:
-            conditions.append("FLAN.DATABAIXA = ?")
+            conditions.append("E.DATA = ?")
             sql_params.append(data_inicio)
 
         if cod_forma_filtro:
@@ -715,12 +743,12 @@ def handle_tool(tool_name, params):
                 formas_marcadas = params.get("formasMarcadas")
                 if isinstance(formas_marcadas, list) and len(formas_marcadas) > 0:
                     placeholders = ", ".join(["?"] * len(formas_marcadas))
-                    conditions.append(f"(FLAN.CODFORMA IS NULL OR FLAN.CODFORMA NOT IN ({placeholders}))")
+                    conditions.append(f"(E.CODFORMA IS NULL OR TRIM(E.CODFORMA) NOT IN ({placeholders}))")
                     sql_params.extend([str(f).strip() for f in formas_marcadas])
                 else:
-                    conditions.append("FLAN.CODFORMA IS NULL")
+                    conditions.append("E.CODFORMA IS NULL")
             else:
-                conditions.append("FLAN.CODFORMA = ?")
+                conditions.append("TRIM(E.CODFORMA) = ?")
                 sql_params.append(cod_limpo)
 
         where_clause = "WHERE " + " AND ".join(conditions)
@@ -728,15 +756,18 @@ def handle_tool(tool_name, params):
         if consolidado:
             sql = f"""
                 SELECT
-                    TRIM(FLAN.CODFORMA) AS CODFORMA,
-                    COALESCE(TRIM(FP.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
-                    COUNT(FLAN.IDLAN) AS QTD_RECEBIMENTOS,
-                    COALESCE(SUM(FLAN.VALORBAIXADO), 0) AS TOTAL_RECEBIDO
-                FROM FLAN
-                LEFT JOIN FTIPODOC ON (FTIPODOC.CODTIPODOC = FLAN.CODTDO AND FTIPODOC.CODEMPRESA = FLAN.CODEMPRESA)
-                LEFT JOIN FFORMAPAG FP ON (FP.CODFORMA = FLAN.CODFORMA AND FP.CODEMPRESA = FLAN.CODEMPRESA)
+                    TRIM(E.CODCAIXA) AS CODCAIXA,
+                    COALESCE(TRIM(C.DESCRICAO), 'CAIXA') AS NOME_CAIXA,
+                    TRIM(E.TIPO) AS TIPO,
+                    TRIM(E.CODFORMA) AS CODFORMA,
+                    COALESCE(TRIM(F.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
+                    COUNT(E.IDEXTRATO) AS QTD_RECEBIMENTOS,
+                    COALESCE(SUM(E.VALOR), 0) AS TOTAL_RECEBIDO
+                FROM FEXTRATO E
+                LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
+                LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
                 {where_clause}
-                GROUP BY FLAN.CODFORMA, FP.DESCRICAO
+                GROUP BY E.CODCAIXA, C.DESCRICAO, E.TIPO, E.CODFORMA, F.DESCRICAO
                 ORDER BY TOTAL_RECEBIDO DESC
             """
             return execute_query(sql, sql_params if sql_params else None)
@@ -748,23 +779,22 @@ def handle_tool(tool_name, params):
                 limite = 300
             sql = f"""
                 SELECT FIRST {limite}
-                    FLAN.IDLAN,
-                    TRIM(FLAN.NUMERODOCUMENTO) AS NUMERODOCUMENTO,
-                    TRIM(FLAN.PARCELA) AS PARCELA,
-                    TRIM(FLAN.CODFORMA) AS CODFORMA,
-                    COALESCE(TRIM(FP.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
-                    COALESCE(TRIM(FCFO.NOMEFANTASIA), TRIM(FCFO.NOME), TRIM(FLAN.HISTORICO), 'Diversos') AS NOMECLIENTE,
-                    TRIM(FLAN.HISTORICO) AS HISTORICO,
-                    FLAN.DATABAIXA,
-                    FLAN.VALORORIGINAL,
-                    FLAN.VALORBAIXADO,
-                    FLAN.STATUSLAN
-                FROM FLAN
-                LEFT JOIN FCFO ON (FCFO.CODCFO = FLAN.CODCFO AND FCFO.CODEMPRESA = FLAN.CODEMPRESA)
-                LEFT JOIN FTIPODOC ON (FTIPODOC.CODTIPODOC = FLAN.CODTDO AND FTIPODOC.CODEMPRESA = FLAN.CODEMPRESA)
-                LEFT JOIN FFORMAPAG FP ON (FP.CODFORMA = FLAN.CODFORMA AND FP.CODEMPRESA = FLAN.CODEMPRESA)
+                    E.IDEXTRATO,
+                    TRIM(E.CODCAIXA) AS CODCAIXA,
+                    COALESCE(TRIM(C.DESCRICAO), 'CAIXA') AS NOME_CAIXA,
+                    TRIM(E.CODFORMA) AS CODFORMA,
+                    COALESCE(TRIM(F.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
+                    COALESCE(TRIM(E.HISTORICO), 'Lançamento em Caixa') AS HISTORICO,
+                    E.DATA,
+                    E.DATADIGITACAO,
+                    E.VALOR,
+                    E.TIPO,
+                    E.COMPENSADO
+                FROM FEXTRATO E
+                LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
+                LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
                 {where_clause}
-                ORDER BY FLAN.DATABAIXA DESC, FLAN.VALORBAIXADO DESC
+                ORDER BY E.DATA DESC, E.IDEXTRATO DESC
             """
             return execute_query(sql, sql_params if sql_params else None)
 

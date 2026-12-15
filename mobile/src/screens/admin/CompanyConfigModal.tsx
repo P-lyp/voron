@@ -45,6 +45,8 @@ import {
   UserRole,
   ErpVendedorDTO,
   ErpFormaPagamentoDTO,
+  ErpCaixaDTO,
+  ErpTipoDocumentoDTO,
   DEFAULT_DASHBOARD_CARDS,
   DashboardCardConfigItem,
   DashboardCardId,
@@ -55,6 +57,8 @@ import {
   updateCompanyConfig,
   fetchErpMovimentos,
   fetchErpFormasPagamento,
+  fetchErpCaixas,
+  fetchErpTiposDocumento,
   testCompanyConnection,
   fetchCompanyTokens,
   createCompanyToken,
@@ -105,6 +109,7 @@ const defaultBusinessRules: BusinessRules = {
       ver_orcamentos_todos: true,
       ver_financeiro_receber: true,
       ver_financeiro_pagar: true,
+      ver_caixa: true,
       copilot_escopo: 'total',
     },
     gerente: {
@@ -113,6 +118,7 @@ const defaultBusinessRules: BusinessRules = {
       ver_orcamentos_todos: true,
       ver_financeiro_receber: true,
       ver_financeiro_pagar: false,
+      ver_caixa: true,
       copilot_escopo: 'loja',
     },
     vendedor: {
@@ -121,6 +127,7 @@ const defaultBusinessRules: BusinessRules = {
       ver_orcamentos_todos: false,
       ver_financeiro_receber: false,
       ver_financeiro_pagar: false,
+      ver_caixa: false,
       copilot_escopo: 'individual',
     },
   },
@@ -306,6 +313,17 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   const [isLoadingFormas, setIsLoadingFormas] = useState(false);
   const [formasError, setFormasError] = useState<string | null>(null);
   const [searchForma, setSearchForma] = useState('');
+
+  // Estados de Caixas no ERP (FCAIXA)
+  const [erpCaixas, setErpCaixas] = useState<ErpCaixaDTO[]>([]);
+  const [isLoadingCaixas, setIsLoadingCaixas] = useState(false);
+  const [caixasError, setCaixasError] = useState<string | null>(null);
+
+  // Estados de Tipos de Documento no ERP (FTIPODOC)
+  const [erpTiposDoc, setErpTiposDoc] = useState<ErpTipoDocumentoDTO[]>([]);
+  const [isLoadingTiposDoc, setIsLoadingTiposDoc] = useState(false);
+  const [tiposDocError, setTiposDocError] = useState<string | null>(null);
+  const [searchTipoDoc, setSearchTipoDoc] = useState('');
 
   // Diagnóstico
   const [diagResult, setDiagResult] = useState<{
@@ -496,10 +514,69 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   }, [activeTab]);
 
   useEffect(() => {
-    if (activeTab === 'financeiro' && erpFormas.length === 0) {
-      handleLoadErpFormas();
+    if (activeTab === 'financeiro') {
+      if (erpFormas.length === 0) {
+        handleLoadErpFormas();
+      }
+      if (erpCaixas.length === 0) {
+        handleLoadErpCaixas();
+      }
+      if (erpTiposDoc.length === 0) {
+        handleLoadErpTiposDoc();
+      }
     }
   }, [activeTab]);
+
+  const handleLoadErpTiposDoc = async () => {
+    setIsLoadingTiposDoc(true);
+    setTiposDocError(null);
+    try {
+      const res = await fetchErpTiposDocumento(company.slug);
+      if (res.data) {
+        setErpTiposDoc(res.data);
+      }
+    } catch (err: any) {
+      setTiposDocError(err.message || 'Falha ao buscar tipos de documento do ERP.');
+    } finally {
+      setIsLoadingTiposDoc(false);
+    }
+  };
+
+  const handleSelectAllTiposDoc = () => {
+    const allCodes = erpTiposDoc.map((t) => t.codtipodoc);
+    setRules((prev) => ({
+      ...prev,
+      financeiro: {
+        ...prev.financeiro,
+        tiposDocumento: allCodes,
+      },
+    }));
+  };
+
+  const handleClearAllTiposDoc = () => {
+    setRules((prev) => ({
+      ...prev,
+      financeiro: {
+        ...prev.financeiro,
+        tiposDocumento: [],
+      },
+    }));
+  };
+
+  const handleLoadErpCaixas = async () => {
+    setIsLoadingCaixas(true);
+    setCaixasError(null);
+    try {
+      const res = await fetchErpCaixas(company.slug);
+      if (res.data) {
+        setErpCaixas(res.data);
+      }
+    } catch (err: any) {
+      setCaixasError(err.message || 'Falha ao buscar caixas do ERP.');
+    } finally {
+      setIsLoadingCaixas(false);
+    }
+  };
 
   const handleLoadErpFormas = async () => {
     setIsLoadingFormas(true);
@@ -2097,44 +2174,137 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                 </div>
               </div>
 
-              {/* Tipos de Documentos Considerados */}
-              <div className="space-y-2 pt-4 border-t border-stone-100">
-                <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
-                  Tipos de Documento Considerados (Tabela FLAN)
-                </label>
-                <p className="text-xs text-stone-500">
-                  Selecione quais tipos de lançamento financeiro entrarão no cálculo:
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                  {[
-                    { code: 'DP', label: 'Duplicata (DP)' },
-                    { code: 'BO', label: 'Boleto (BO)' },
-                    { code: 'CH', label: 'Cheque (CH)' },
-                    { code: 'AD', label: 'Adiantamento (AD)' },
-                    { code: 'CT', label: 'Cartão (CT)' },
-                    { code: 'DN', label: 'Dinheiro (DN)' },
-                  ].map((doc) => {
-                    const isChecked = (rules.financeiro?.tiposDocumento || []).includes(doc.code);
-                    return (
-                      <label
-                        key={doc.code}
-                        className={`flex items-center space-x-2.5 p-3 rounded-xl border text-xs cursor-pointer min-h-[44px] transition-all active:scale-95 ${
-                          isChecked
-                            ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950 font-semibold'
-                            : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggleTipoDoc(doc.code)}
-                          className="rounded text-emerald-700 focus:ring-emerald-600"
-                        />
-                        <span>{doc.label}</span>
-                      </label>
-                    );
-                  })}
+              {/* Tipos de Documentos Considerados (Tabela FTIPODOC / FLAN) */}
+              <div className="space-y-3 pt-4 border-t border-stone-100">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider block">
+                      Tipos de Documento Considerados (FTIPODOC / FLAN)
+                    </label>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Selecione quais tipos de lançamento financeiro do ERP entrarão no cálculo:
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleLoadErpTiposDoc}
+                      disabled={isLoadingTiposDoc}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100 transition-all active:scale-95 min-h-[44px]"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingTiposDoc ? 'animate-spin' : ''}`} />
+                      <span>{isLoadingTiposDoc ? 'Carregando...' : 'Recarregar do ERP'}</span>
+                    </button>
+                    {erpTiposDoc.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleSelectAllTiposDoc}
+                          className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-stone-100 text-stone-700 hover:bg-stone-200 transition-all active:scale-95 min-h-[44px]"
+                        >
+                          Todos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearAllTiposDoc}
+                          className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-stone-100 text-stone-700 hover:bg-stone-200 transition-all active:scale-95 min-h-[44px]"
+                        >
+                          Limpar
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
+
+                {tiposDocError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {tiposDocError}
+                  </div>
+                )}
+
+                {erpTiposDoc.length > 6 && (
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchTipoDoc}
+                      onChange={(e) => setSearchTipoDoc(e.target.value)}
+                      placeholder="Buscar por nome ou código do tipo de documento..."
+                      className="w-full pl-9 pr-11 py-2.5 rounded-xl border border-stone-200 bg-white text-xs focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 outline-none min-h-[44px]"
+                    />
+                    {searchTipoDoc && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchTipoDoc('')}
+                        className="absolute right-0 top-1/2 -translate-y-1/2 w-11 h-11 flex items-center justify-center text-stone-400 hover:text-stone-600 rounded-lg"
+                        aria-label="Limpar busca de tipos de documento"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {(() => {
+                  const fallbackDocs: ErpTipoDocumentoDTO[] = [
+                    { codtipodoc: 'DP', descricao: 'Duplicata' },
+                    { codtipodoc: 'BO', descricao: 'Boleto' },
+                    { codtipodoc: 'CH', descricao: 'Cheque' },
+                    { codtipodoc: 'AD', descricao: 'Adiantamento' },
+                    { codtipodoc: 'CT', descricao: 'Cartão' },
+                    { codtipodoc: 'DN', descricao: 'Dinheiro' },
+                  ];
+                  const sourceDocs = erpTiposDoc.length > 0 ? erpTiposDoc : fallbackDocs;
+                  const filteredDocs = sourceDocs.filter((doc) => {
+                    if (!searchTipoDoc.trim()) return true;
+                    const q = searchTipoDoc.toLowerCase();
+                    return (
+                      doc.descricao.toLowerCase().includes(q) ||
+                      doc.codtipodoc.toLowerCase().includes(q)
+                    );
+                  });
+
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-[280px] overflow-y-auto pr-1 pt-1">
+                      {filteredDocs.map((doc) => {
+                        const isChecked = (rules.financeiro?.tiposDocumento || []).includes(doc.codtipodoc);
+                        const pagrecLabel =
+                          doc.pagrec === 'R'
+                            ? 'Receber'
+                            : doc.pagrec === 'P'
+                              ? 'Pagar'
+                              : doc.pagrec === 'A'
+                                ? 'Ambos'
+                                : undefined;
+                        return (
+                          <label
+                            key={doc.codtipodoc}
+                            className={`flex items-center space-x-2.5 p-3 rounded-xl border text-xs cursor-pointer min-h-[44px] transition-all active:scale-95 ${
+                              isChecked
+                                ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950 font-semibold'
+                                : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleTipoDoc(doc.codtipodoc)}
+                              className="rounded text-emerald-700 focus:ring-emerald-600 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <span className="block truncate font-medium">{doc.descricao}</span>
+                              <span className="text-[10px] text-stone-400 tabular-nums">
+                                Cód: {doc.codtipodoc}
+                                {pagrecLabel ? ` · ${pagrecLabel}` : ''}
+                              </span>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Excluir Previsões */}
@@ -2227,7 +2397,135 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                 </div>
 
                 {rules.financeiro?.exibirRecebimentos !== false && (
-                  <div className="space-y-3 pt-1">
+                  <div className="space-y-5 pt-1">
+                    {/* Seleção do Caixa Exibido no Dashboard (Tabela FCAIXA) */}
+                    <div className="space-y-3 pb-4 border-b border-stone-100">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <Wallet className="w-4 h-4 text-emerald-800" />
+                            <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
+                              Caixa Exibido no Dashboard (FCAIXA)
+                            </label>
+                          </div>
+                          <p className="text-[11px] text-stone-500 mt-0.5">
+                            Defina qual caixa do ERP (tabela FEXTRATO) será consultado para exibir as entradas por forma de pagamento:
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleLoadErpCaixas}
+                          disabled={isLoadingCaixas}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100 transition-all active:scale-95 min-h-[44px] shrink-0 self-start sm:self-auto"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCaixas ? 'animate-spin' : ''}`} />
+                          <span>{isLoadingCaixas ? 'Carregando...' : 'Recarregar Caixas'}</span>
+                        </button>
+                      </div>
+
+                      {caixasError && (
+                        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                          {caixasError}
+                        </div>
+                      )}
+
+                      {rules.financeiro?.codCaixa && erpCaixas.length === 0 && (
+                        <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-xs font-mono font-bold text-emerald-900 bg-white px-2 py-0.5 rounded-md border border-emerald-200">
+                              {rules.financeiro.codCaixa}
+                            </span>
+                            <span className="text-xs font-semibold text-emerald-950 truncate">
+                              {rules.financeiro.nomeCaixa || 'Caixa selecionado'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRules((prev) => ({
+                                ...prev,
+                                financeiro: { ...prev.financeiro, codCaixa: undefined, nomeCaixa: undefined },
+                              }))
+                            }
+                            className="text-[11px] font-semibold text-stone-500 hover:text-rose-700 px-2 py-1 min-h-[44px]"
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      )}
+
+                      {erpCaixas.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRules((prev) => ({
+                                ...prev,
+                                financeiro: { ...prev.financeiro, codCaixa: undefined, nomeCaixa: undefined },
+                              }))
+                            }
+                            className={`flex items-center justify-between p-3 rounded-xl border text-left text-xs min-h-[44px] transition-all active:scale-95 ${
+                              !rules.financeiro?.codCaixa
+                                ? 'bg-emerald-800 text-white border-emerald-900 font-semibold shadow-sm'
+                                : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="block font-semibold">Todos os Caixas</span>
+                              <span
+                                className={`text-[10px] block ${
+                                  !rules.financeiro?.codCaixa ? 'text-emerald-100' : 'text-stone-400'
+                                }`}
+                              >
+                                Soma entradas de todos os caixas ativos
+                              </span>
+                            </div>
+                          </button>
+
+                          {erpCaixas.map((cx) => {
+                            const isSelected = rules.financeiro?.codCaixa === cx.codcaixa;
+                            return (
+                              <button
+                                key={cx.codcaixa}
+                                type="button"
+                                onClick={() =>
+                                  setRules((prev) => ({
+                                    ...prev,
+                                    financeiro: {
+                                      ...prev.financeiro,
+                                      codCaixa: cx.codcaixa,
+                                      nomeCaixa: cx.descricao,
+                                    },
+                                  }))
+                                }
+                                className={`flex items-center justify-between p-3 rounded-xl border text-left text-xs min-h-[44px] transition-all active:scale-95 ${
+                                  isSelected
+                                    ? 'bg-emerald-50/90 border-emerald-400 text-emerald-950 font-semibold ring-1 ring-emerald-500/30'
+                                    : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
+                                }`}
+                              >
+                                <div className="min-w-0 pr-2">
+                                  <span className="block truncate font-semibold">{cx.descricao}</span>
+                                  <span className="text-[10px] text-stone-400 font-mono">Caixa {cx.codcaixa}</span>
+                                </div>
+                                {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : !rules.financeiro?.codCaixa ? (
+                        <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 text-center">
+                          <p className="text-xs text-stone-500">
+                            {isLoadingCaixas
+                              ? 'Consultando caixas do Firebird (FCAIXA)...'
+                              : 'Nenhum caixa carregado ainda. Clique em "Recarregar Caixas" com o servidor conectado.'}
+                          </p>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2">
@@ -2371,6 +2669,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                       </span>
                     </div>
                   </label>
+                </div>
                 </div>
               </div>
             )}
@@ -2539,6 +2838,58 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                           checked={rules.roles_permissions?.vendedor?.ver_financeiro_pagar ?? false}
                           disabled
                           className="rounded text-stone-300"
+                        />
+                      </td>
+                    </tr>
+
+                    <tr>
+                      <td className="p-3.5 font-medium">Ver Movimentação do Caixa (Entradas e Saídas)</td>
+                      <td className="p-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={rules.roles_permissions?.diretor?.ver_caixa ?? true}
+                          onChange={(e) =>
+                            setRules((prev) => ({
+                              ...prev,
+                              roles_permissions: {
+                                ...prev.roles_permissions,
+                                diretor: { ...prev.roles_permissions.diretor, ver_caixa: e.target.checked },
+                              },
+                            }))
+                          }
+                          className="rounded text-emerald-700"
+                        />
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={rules.roles_permissions?.gerente?.ver_caixa ?? true}
+                          onChange={(e) =>
+                            setRules((prev) => ({
+                              ...prev,
+                              roles_permissions: {
+                                ...prev.roles_permissions,
+                                gerente: { ...prev.roles_permissions.gerente, ver_caixa: e.target.checked },
+                              },
+                            }))
+                          }
+                          className="rounded text-emerald-700"
+                        />
+                      </td>
+                      <td className="p-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={rules.roles_permissions?.vendedor?.ver_caixa ?? false}
+                          onChange={(e) =>
+                            setRules((prev) => ({
+                              ...prev,
+                              roles_permissions: {
+                                ...prev.roles_permissions,
+                                vendedor: { ...prev.roles_permissions.vendedor, ver_caixa: e.target.checked },
+                              },
+                            }))
+                          }
+                          className="rounded text-emerald-700"
                         />
                       </td>
                     </tr>
