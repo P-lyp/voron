@@ -81,10 +81,12 @@ async function packageAgent(): Promise<void> {
 
   const zipName = 'voron-agent-latest.zip';
   const zipPath = path.join(RELEASES_DIR, zipName);
-  const fallbackZipPath = path.join(RELEASES_DIR, 'agent-latest.zip');
+  const legacyZipPath = path.join(RELEASES_DIR, 'agent-latest.zip');
+  const backendLegacyZipPath = path.join(BACKEND_RELEASES_DIR, 'agent-latest.zip');
 
   if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-  if (fs.existsSync(fallbackZipPath)) fs.unlinkSync(fallbackZipPath);
+  if (fs.existsSync(legacyZipPath)) fs.unlinkSync(legacyZipPath);
+  if (fs.existsSync(backendLegacyZipPath)) fs.unlinkSync(backendLegacyZipPath);
 
   console.log(`Comprimindo pacote em ${zipName}...`);
   if (process.platform === 'win32') {
@@ -94,32 +96,33 @@ async function packageAgent(): Promise<void> {
     execSync(`cd "${stagingDir}" && zip -r "${zipPath}" .`, { stdio: 'inherit' });
   }
 
-  // Gera cópia de compatibilidade
-  fs.copyFileSync(zipPath, fallbackZipPath);
-
   // Copia para backend/releases/
   fs.copyFileSync(zipPath, path.join(BACKEND_RELEASES_DIR, zipName));
-  fs.copyFileSync(fallbackZipPath, path.join(BACKEND_RELEASES_DIR, 'agent-latest.zip'));
 
   // 5. Cálculo do Hash SHA-256 e Tamanho
   const sha256 = calculateSha256(zipPath);
   const sizeBytes = fs.statSync(zipPath).size;
 
   // 6. Geração do version.json
+  const isMandatory = process.env.VORON_RELEASE_MANDATORY === 'true';
+  const customNote = process.env.VORON_RELEASE_NOTE?.trim();
+  const changelog = [
+    `Release Voron - Agente Local v${version}`,
+    ...(customNote ? [customNote] : []),
+    'Compatibilidade nativa com Firebird 5.0 (TGA.FDB)',
+    'Suporte a auto-update atomico com rollback seguro e healthcheck',
+    'Executavel VoronTray e servico Voron aprimorados',
+  ];
+
   const versionInfo = {
     name: 'Voron - Agente Local',
     version,
     sha256,
     sizeBytes,
     releaseDate: new Date().toISOString(),
-    isMandatory: false,
+    isMandatory,
     downloadUrl: '/api/agent/update/download',
-    changelog: [
-      `Release Voron - Agente Local v${version}`,
-      'Compatibilidade nativa com Firebird 5.0 (TGA.FDB)',
-      'Suporte a auto-update atomico com rollback seguro e healthcheck',
-      'Executavel VoronTray e servico Voron aprimorados',
-    ],
+    changelog,
   };
 
   const versionJsonContent = JSON.stringify(versionInfo, null, 2);

@@ -1,5 +1,5 @@
 <service>
-  <id>AIDBAgentService</id>
+  <id>VoronAgentService</id>
   <name>Voron - Agente Local</name>
   <description>Servico Voron em segundo plano para integracao continua do banco de dados Firebird.</description>
   <executable>node.exe</executable>

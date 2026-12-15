@@ -1,14 +1,18 @@
 import React from 'react';
-import { ViewTransition } from '../utils/view-transitions.js';
-import { RotateCw, Eye, EyeOff, Menu, Bell } from 'lucide-react';
+import { RotateCw, Eye, EyeOff, Menu, Bell, SquarePen } from 'lucide-react';
+
+export type HeaderMode = 'chat' | 'dashboard' | 'explore';
 
 interface HeaderProps {
   companyName: string;
   isOnline: boolean;
+  mode?: HeaderMode;
   onRefresh: () => void;
   isRefreshing: boolean;
   isPrivacyMode: boolean;
   onTogglePrivacy: () => void;
+  onNewChat?: () => void;
+  canResetChat?: boolean;
   title?: string;
   onOpenProfile?: () => void;
   onOpenNotifications?: () => void;
@@ -19,88 +23,144 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   companyName,
   isOnline: _isOnline,
+  mode = 'chat',
   onRefresh,
   isRefreshing,
   isPrivacyMode,
   onTogglePrivacy,
-  title = 'Visão Geral',
+  onNewChat,
+  canResetChat = false,
+  title = 'Voron AI',
   onOpenProfile,
   onOpenNotifications,
   unreadNotificationsCount = 0,
   userInitials: _userInitials = 'U',
 }) => {
+  const triggerHaptic = () => {
+    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.(6);
+    }
+  };
+
   return (
     <header
-      className="sticky top-0 w-full z-50 bg-[#fafaf6]/90 backdrop-blur-xl border-b border-emerald-950/5 shadow-[0_1px_8px_rgba(0,0,0,0.03)]"
+      data-ui
+      style={{
+        viewTransitionName: 'site-header',
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+      }}
+      /* taste-skill-ignore: Apple HIG / M3 frosted-glass persistent header */
+      className="relative w-full z-40 bg-white/85 backdrop-blur-xl border-b border-slate-200/70 pt-safe shrink-0"
     >
-      <div className="max-w-md mx-auto h-16 px-4 flex items-center justify-between">
-        {/* Título da Tela e Identidade Textual Limpa (Apple HIG) */}
-        <div className="flex flex-col justify-center min-w-0 flex-1 mr-2">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[#476053] truncate">
+      <div className="max-w-md mx-auto h-16 px-4 flex items-center justify-between gap-2">
+        {/* Identidade limpa da tela ativa */}
+        <div className="flex flex-col justify-center min-w-0 flex-1">
+          <span className="text-[11px] font-semibold text-stone-500 truncate leading-tight">
             {companyName}
           </span>
-          <ViewTransition key={title} enter="fade-in" exit="fade-out" default="none">
-            <span className="text-[19px] font-bold text-[#0f291e] tracking-tight leading-tight truncate">
-              {title}
-            </span>
-          </ViewTransition>
+          <span className="text-[18px] font-bold text-[#0f291e] tracking-tight leading-tight truncate">
+            {title}
+          </span>
         </div>
 
-        {/* Ações Rápidas com área de toque mínima de 44x44px (Apple HIG & M3) */}
-        <div className="flex items-center gap-1.5">
-          {/* Botão de Alternar Privacidade */}
-          <button
-            onClick={onTogglePrivacy}
-            aria-label={isPrivacyMode ? 'Mostrar valores' : 'Ocultar valores'}
-            title={isPrivacyMode ? 'Mostrar valores' : 'Ocultar valores confidenciais'}
-            className="w-11 h-11 flex items-center justify-center rounded-xl bg-stone-100/80 text-emerald-900 hover:bg-stone-200/80 active:scale-95 transition-all cursor-pointer"
-          >
-            {isPrivacyMode ? (
-              <EyeOff className="w-4 h-4 text-emerald-800" />
-            ) : (
-              <Eye className="w-4 h-4 text-emerald-900" />
-            )}
-          </button>
+        {/* Ações contextuais com área útil mínima de 44x44px (Apple HIG & M3) */}
+        <div className="flex items-center gap-1">
+          {/* Nova conversa (apenas na aba Voron AI) */}
+          {mode === 'chat' && onNewChat && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                onNewChat();
+              }}
+              disabled={!canResetChat}
+              aria-label="Nova conversa"
+              title="Nova conversa"
+              className="w-11 h-11 flex items-center justify-center rounded-xl text-[#0f3928] hover:bg-stone-200/70 active:scale-95 transition-[transform,background-color,color,opacity] disabled:opacity-30 cursor-pointer"
+            >
+              <SquarePen className="w-[18px] h-[18px] stroke-[2.1]" />
+            </button>
+          )}
 
-          {/* Botão de Recarregar */}
-          <button
-            onClick={onRefresh}
-            disabled={isRefreshing}
-            aria-label="Atualizar dados"
-            title="Atualizar dados"
-            className="w-11 h-11 flex items-center justify-center rounded-xl bg-stone-100/80 text-emerald-900 hover:bg-stone-200/80 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
-          >
-            <RotateCw
-              className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-emerald-700' : ''}`}
-            />
-          </button>
+          {/* Ocultar/exibir valores (Voron AI e Painel) */}
+          {(mode === 'chat' || mode === 'dashboard') && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                onTogglePrivacy();
+              }}
+              aria-label={isPrivacyMode ? 'Mostrar valores' : 'Ocultar valores'}
+              title={isPrivacyMode ? 'Mostrar valores' : 'Ocultar valores confidenciais'}
+              className={`w-11 h-11 flex items-center justify-center rounded-xl active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer ${
+                isPrivacyMode
+                  ? 'bg-emerald-100/80 text-[#0f3928]'
+                  : 'text-stone-700 hover:bg-stone-200/70'
+              }`}
+            >
+              {isPrivacyMode ? (
+                <EyeOff className="w-[18px] h-[18px] stroke-[2.1]" />
+              ) : (
+                <Eye className="w-[18px] h-[18px] stroke-[2.1]" />
+              )}
+            </button>
+          )}
 
-          {/* Botão de Notificações com Badge */}
+          {/* Atualizar dados (apenas no Painel) */}
+          {mode === 'dashboard' && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                onRefresh();
+              }}
+              disabled={isRefreshing}
+              aria-label="Atualizar dados do painel"
+              title="Atualizar dados do painel"
+              className="w-11 h-11 flex items-center justify-center rounded-xl text-stone-700 hover:bg-stone-200/70 active:scale-95 transition-[transform,background-color,color,opacity] disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCw
+                className={`w-[18px] h-[18px] stroke-[2.1] ${
+                  isRefreshing ? 'animate-spin text-[#0f3928]' : ''
+                }`}
+              />
+            </button>
+          )}
+
+          {/* Notificações */}
           {onOpenNotifications && (
             <button
-              onClick={onOpenNotifications}
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                onOpenNotifications();
+              }}
               aria-label="Abrir notificações"
-              title="Notificações e Alertas"
-              className="relative w-11 h-11 flex items-center justify-center rounded-xl bg-stone-100/80 text-emerald-900 hover:bg-stone-200/80 active:scale-95 transition-all cursor-pointer"
+              title="Notificações"
+              className="relative w-11 h-11 flex items-center justify-center rounded-xl text-stone-700 hover:bg-stone-200/70 active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer"
             >
-              <Bell className="w-4 h-4 text-emerald-900" />
+              <Bell className="w-[18px] h-[18px] stroke-[2.1]" />
               {unreadNotificationsCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center shadow-xs">
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold tabular-nums flex items-center justify-center">
                   {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
                 </span>
               )}
             </button>
           )}
 
-          {/* Botão de Menu / Configurações com Ícone Ergonômico de 44x44px */}
+          {/* Menu / Conta */}
           {onOpenProfile && (
             <button
-              onClick={onOpenProfile}
-              aria-label="Abrir menu e configurações"
-              title="Menu e Configurações"
-              className="w-11 h-11 flex items-center justify-center rounded-xl bg-stone-100/80 text-emerald-900 hover:bg-stone-200/80 active:scale-95 transition-all cursor-pointer"
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                onOpenProfile();
+              }}
+              aria-label="Abrir menu e conta"
+              title="Menu e conta"
+              className="w-11 h-11 flex items-center justify-center rounded-xl text-[#0f291e] hover:bg-stone-200/70 active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer"
             >
-              <Menu className="w-5 h-5 text-emerald-950 stroke-[2.2]" />
+              <Menu className="w-5 h-5 stroke-[2.2]" />
             </button>
           )}
         </div>

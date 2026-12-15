@@ -1,334 +1,511 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { ViewTransition, startTransition } from '../utils/view-transitions.js';
-import { Send, Sparkles, RotateCcw, Clock, ArrowRight } from 'lucide-react';
-import { sendChatMessage } from '../services/api.js';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { ArrowUp, ArrowUpRight, Mic, MicOff, Square } from 'lucide-react';
+import { ChatMessageDTO, UserRole } from '@ai-db/shared';
+import { streamChatMessage } from '../services/api.js';
 import { VoronLogo } from '../components/VoronLogo.js';
+import { ChatMessageBubble } from '../components/chat/ChatMessageBubble.js';
 
-interface Message {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  createdAt: string;
+const STORAGE_KEY = 'ai_db_copilot_messages_v2';
+const SUGGESTIONS_KEY = 'ai_db_copilot_suggestions_v2';
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: any) => void) | null;
+  onerror: ((event: any) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
 }
 
-const DEFAULT_SUGGESTIONS = [
-  'Como foram as vendas hoje?',
-  'Quais contas vencem esta semana?',
-  'Qual produto vendeu mais?',
-  'Qual a posição de contas a pagar e receber?',
-];
-
-// Hoisted RegExps (Vercel Best Practice: js-hoist-regexp)
-const BOLD_REGEX = /(\*\*.*?\*\*)/g;
-
-// Renderizador simples e limpo de texto sem asteriscos aparentes
-const FormattedContent: React.FC<{ content: string; isUser: boolean }> = ({ content, isUser }) => {
-  if (isUser) {
-    return <div className="whitespace-pre-line leading-relaxed">{content}</div>;
-  }
-
-  const lines = content.split('\n');
-
-  return (
-    <div className="space-y-1.5 text-xs text-stone-800 leading-relaxed font-normal">
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          return <div key={idx} className="h-1" />;
-        }
-
-        const isBullet = trimmed.startsWith('- ') || trimmed.startsWith('* ');
-        const cleanLine = isBullet ? trimmed.substring(2) : trimmed;
-
-        // Processa negritos **texto**
-        const parts = cleanLine.split(BOLD_REGEX);
-
-        const renderedLine = parts.map((part, pIdx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            const inner = part.slice(2, -2);
-            return (
-              <strong key={pIdx} className="font-semibold text-[#0f291e]">
-                {inner}
-              </strong>
-            );
-          }
-          return part;
-        });
-
-        if (isBullet) {
-          return (
-            <div key={idx} className="flex items-start space-x-2 pl-1 py-0.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-700 mt-1.5 flex-shrink-0" />
-              <div className="flex-1">{renderedLine}</div>
-            </div>
-          );
-        }
-
-        return <div key={idx}>{renderedLine}</div>;
-      })}
-    </div>
-  );
-};
-
-const STORAGE_KEY = 'ai_db_copilot_messages';
-const SUGGESTIONS_KEY = 'ai_db_copilot_suggestions';
+function getSpeechRecognitionCtor(): (new () => SpeechRecognitionInstance) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as any;
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
 
 interface CopilotScreenProps {
   companyId?: string;
   companyName?: string;
+  userName?: string;
+  userRole?: UserRole;
+  isPrivacyMode?: boolean;
+  hasAutoCadastro?: boolean;
+  resetSignal?: number;
+  onHasMessagesChange?: (hasMessages: boolean) => void;
 }
 
 export const CopilotScreen: React.FC<CopilotScreenProps> = ({
   companyId = 'empresa-piloto-001',
-  companyName = 'Empresa Piloto',
+  userName,
+  userRole = 'diretor',
+  isPrivacyMode = false,
+  hasAutoCadastro = false,
+  resetSignal = 0,
+  onHasMessagesChange,
 }) => {
-  const [messages, setMessages] = useState<Message[]>(() => {
+  const [messages, setMessages] = useState<ChatMessageDTO[]>(() => {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
-    } catch (e) {
-      console.error('Erro ao ler mensagens do localStorage:', e);
+    } catch {
+      // ignora erro de leitura
     }
-    return [
-      {
-        id: 'welcome',
-        role: 'assistant',
-        content:
-          'Olá! Sou o **Voron**, sua inteligência executiva integrada em tempo real ao ERP Firebird.\n\nPergunte sobre faturamento, contas, metas ou produtos para eu analisar para você.',
-        createdAt: new Date().toISOString(),
-      },
-    ];
+    return [];
   });
 
-  const [input, setInput] = useState('');
-  const [isSending, setIsSending] = useState(false);
   const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>(() => {
     try {
       const stored = localStorage.getItem(SUGGESTIONS_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
-    } catch {}
-    return DEFAULT_SUGGESTIONS;
+    } catch {
+      // ignora erro de leitura
+    }
+    return [];
   });
-  const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Sincroniza mensagens e sugestões com localStorage
+  const [input, setInput] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
+  const [statusLabel, setStatusLabel] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const prevResetSignalRef = useRef<number>(resetSignal);
+
+  const hasSpeechSupport = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+
+  const firstName = useMemo(() => {
+    const clean = (userName || '').trim();
+    if (!clean) return '';
+    return clean.split(/\s+/)[0];
+  }, [userName]);
+
+  const starterPrompts = useMemo(() => {
+    if (userRole === 'vendedor') {
+      const base = [
+        'Como foram minhas vendas hoje?',
+        'Quais meus orçamentos em aberto?',
+        'Quais produtos estão com estoque zerado?',
+      ];
+      if (hasAutoCadastro) {
+        base.push('Gerar link de auto-cadastro de cliente');
+      }
+      return base;
+    }
+
+    const base = [
+      'Quanto faturamos hoje em vendas?',
+      'Qual mês vendeu mais este ano?',
+      'Quanto entrou por forma de pagamento hoje?',
+      'Quais contas vencem esta semana?',
+    ];
+    if (hasAutoCadastro) {
+      base.push('Gerar link de auto-cadastro de cliente');
+    }
+    return base;
+  }, [userRole, hasAutoCadastro]);
+
+  // Notifica o Header se há mensagens para habilitar "Nova conversa"
+  useEffect(() => {
+    onHasMessagesChange?.(messages.length > 0);
+  }, [messages.length, onHasMessagesChange]);
+
+  // Persiste chat único localmente
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
-    } catch {}
+    } catch {
+      // ignora quota de storage
+    }
   }, [messages]);
 
   useEffect(() => {
     try {
       localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(suggestedQuestions));
-    } catch {}
+    } catch {
+      // ignora
+    }
   }, [suggestedQuestions]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // Limpa a conversa quando o usuário toca em "Nova conversa" no Header
+  useEffect(() => {
+    if (resetSignal !== prevResetSignalRef.current) {
+      prevResetSignalRef.current = resetSignal;
+      abortControllerRef.current?.abort();
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      setIsSending(false);
+      setStreamingMsgId(null);
+      setStatusLabel(null);
+      setMessages([]);
+      setSuggestedQuestions([]);
+      setInput('');
+      setVoiceError(null);
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(SUGGESTIONS_KEY);
+      } catch {}
+    }
+  }, [resetSignal]);
+
+  // Cleanup ao desmontar
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  // Auto-ajusta altura do textarea até 4 linhas
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [input]);
+
+  // Rola apenas o container interno do chat (sem nunca deslocar window/Header)
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!el || messages.length === 0) return;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: isSending ? 'auto' : 'smooth',
+    });
+  }, [messages, statusLabel, isSending]);
+
+  const handleStopGeneration = () => {
+    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.(8);
+    }
+    abortControllerRef.current?.abort();
   };
 
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages, isSending]);
+  const handleToggleVoice = () => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
 
-  const handleNewChat = () => {
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
       navigator.vibrate?.(10);
     }
-    const freshWelcome: Message[] = [
-      {
-        id: `welcome_${Date.now()}`,
-        role: 'assistant',
-        content: 'Nova conversa iniciada! O que você gostaria de consultar agora no ERP?',
-        createdAt: new Date().toISOString(),
-      },
-    ];
-    startTransition(() => {
-      setMessages(freshWelcome);
-      setSuggestedQuestions(DEFAULT_SUGGESTIONS);
-      setInput('');
-    });
+    setVoiceError(null);
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(freshWelcome));
-      localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(DEFAULT_SUGGESTIONS));
-    } catch {}
+      const recognition = new Ctor();
+      recognition.lang = 'pt-BR';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+
+      const baseText = input.trim();
+
+      recognition.onresult = (event: any) => {
+        let transcript = '';
+        for (let i = 0; i < event.results.length; i++) {
+          transcript += event.results[i][0]?.transcript || '';
+        }
+        const combined = baseText ? `${baseText} ${transcript.trim()}` : transcript.trim();
+        setInput(combined);
+      };
+
+      recognition.onerror = (event: any) => {
+        setIsListening(false);
+        if (event?.error === 'not-allowed') {
+          setVoiceError('Permita o acesso ao microfone no navegador para ditar sua pergunta.');
+        } else if (event?.error !== 'aborted' && event?.error !== 'no-speech') {
+          setVoiceError('Não foi possível captar o áudio. Tente novamente.');
+        }
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      setIsListening(true);
+      recognition.start();
+    } catch {
+      setIsListening(false);
+      setVoiceError('Ditado por voz indisponível neste dispositivo.');
+    }
   };
 
   const handleSend = async (textToSend?: string) => {
-    const text = (textToSend || input).trim();
+    const text = (textToSend ?? input).trim();
     if (!text || isSending) return;
+
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+    }
+    setVoiceError(null);
 
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
       navigator.vibrate?.(8);
     }
 
-    const userMsg: Message = {
+    const nowIso = new Date().toISOString();
+    const userMsg: ChatMessageDTO = {
       id: `usr_${Date.now()}`,
       role: 'user',
       content: text,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+    };
+    const assistantId = `ast_${Date.now() + 1}`;
+    const placeholderAssistant: ChatMessageDTO = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      createdAt: nowIso,
     };
 
-    startTransition(() => {
-      setMessages((prev) => [...prev, userMsg]);
-      setInput('');
-      setIsSending(true);
-    });
+    const recentHistory = messages.slice(-6).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
 
-    const recentHistory = messages
-      .filter((m) => !m.id.startsWith('welcome'))
-      .slice(-4)
-      .map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+    setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
+    setInput('');
+    setIsSending(true);
+    setStreamingMsgId(assistantId);
+    setStatusLabel('Analisando sua pergunta...');
+    setSuggestedQuestions([]);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
-      const response = await sendChatMessage(text, companyId, recentHistory);
-      const assistantMsg: Message = {
-        id: `ast_${Date.now()}`,
-        role: 'assistant',
-        content: response.content || 'Não foi possível gerar a resposta.',
-        createdAt: new Date().toISOString(),
-      };
-
-      startTransition(() => {
-        setMessages((prev) => [...prev, assistantMsg]);
-        if (response.suggestedQuestions && response.suggestedQuestions.length > 0) {
-          setSuggestedQuestions(response.suggestedQuestions);
-        }
-      });
+      await streamChatMessage(
+        text,
+        companyId,
+        recentHistory,
+        (event) => {
+          if (event.type === 'status') {
+            setStatusLabel(event.label);
+          } else if (event.type === 'delta') {
+            setStatusLabel(null);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: `${m.content}${event.text}` } : m
+              )
+            );
+          } else if (event.type === 'blocks') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, blocks: event.blocks, tableData: event.tableData }
+                  : m
+              )
+            );
+          } else if (event.type === 'suggestions') {
+            setSuggestedQuestions(event.suggestedQuestions);
+          } else if (event.type === 'done') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, toolsUsed: event.toolsUsed } : m
+              )
+            );
+          } else if (event.type === 'error') {
+            setStatusLabel(null);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: m.content || `Não foi possível consultar o sistema: ${event.message}`,
+                    }
+                  : m
+              )
+            );
+          }
+        },
+        controller.signal
+      );
     } catch (err: any) {
-      startTransition(() => {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err_${Date.now()}`,
-            role: 'assistant',
-            content: `Não foi possível consultar os dados: ${err.message}`,
-            createdAt: new Date().toISOString(),
-          },
-        ]);
-      });
+      if (err?.name === 'AbortError') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId && !m.content.trim()
+              ? { ...m, content: 'Consulta interrompida.' }
+              : m
+          )
+        );
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: `Não foi possível consultar o sistema: ${err?.message || 'erro inesperado.'}`,
+                }
+              : m
+          )
+        );
+      }
     } finally {
-      startTransition(() => {
-        setIsSending(false);
-      });
+      abortControllerRef.current = null;
+      setIsSending(false);
+      setStreamingMsgId(null);
+      setStatusLabel(null);
     }
   };
 
-  return (
-    <div className="flex flex-col h-[calc(100vh-135px)] max-w-md mx-auto">
-      {/* Barra de Título com VoronLogo e Ação de Nova Conversa */}
-      <div className="flex items-center justify-between pb-3 mb-2 border-b border-emerald-950/5">
-        <div className="flex items-center space-x-2.5">
-          <VoronLogo size="sm" />
-          <div>
-            <h2 className="text-xs font-bold text-[#0f291e] leading-tight flex items-center gap-1.5">
-              <span>Voron Copilot</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            </h2>
-            <p className="text-[10px] text-stone-500">
-              Inteligência executiva em tempo real
-            </p>
-          </div>
-        </div>
+  const isEmpty = messages.length === 0;
 
-        <button
-          onClick={handleNewChat}
-          disabled={isSending}
-          aria-label="Iniciar nova conversa"
-          className="min-h-[44px] px-3.5 flex items-center space-x-1.5 rounded-xl bg-stone-100/90 hover:bg-stone-200/90 text-emerald-950 active:scale-95 transition-all text-xs font-medium border border-emerald-900/10 disabled:opacity-50 cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5 text-emerald-800" />
-          <span>Nova Conversa</span>
-        </button>
+  return (
+    <div className="flex flex-col flex-1 min-h-0 h-full max-w-md w-full mx-auto">
+      {/* Área principal rolável: Empty State limpo ou Feed de Mensagens */}
+      <div
+        ref={messagesContainerRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-3 pb-2 no-scrollbar"
+      >
+        {isEmpty ? (
+          <div className="min-h-full flex flex-col justify-between py-4 space-y-8">
+            {/* Saudação direta, limpa e sem ruído visual */}
+            <div className="pt-4 space-y-3">
+              <VoronLogo size="md" />
+              <h1 className="text-[24px] font-extrabold text-[#0f291e] tracking-tight leading-[1.2]">
+                {firstName ? `Olá, ${firstName}.` : 'Olá.'}
+                <br />
+                Como posso ajudar?
+              </h1>
+              <p className="text-[14px] text-stone-600 leading-relaxed max-w-[32ch]">
+                Pergunte sobre vendas, estoque, clientes ou financeiro do seu sistema.
+              </p>
+            </div>
+
+            {/* Sugestões iniciais limpas e fáceis de tocar (sem caixas decorativas) */}
+            <div className="space-y-2 pb-1">
+              {starterPrompts.map((prompt, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => handleSend(prompt)}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-white hover:bg-emerald-50/60 text-left text-[13px] font-semibold text-[#14261c] flex items-center justify-between gap-3 active:scale-[0.99] transition-[transform,background-color,color,opacity] cursor-pointer"
+                >
+                  <span className="leading-snug">{prompt}</span>
+                  <ArrowUpRight className="w-4 h-4 text-stone-400 shrink-0" />
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-5 pb-2">
+            {messages.map((msg) => (
+              <ChatMessageBubble
+                key={msg.id}
+                message={msg}
+                isPrivacyMode={isPrivacyMode}
+                isStreaming={isSending && streamingMsgId === msg.id}
+                statusLabel={streamingMsgId === msg.id ? statusLabel : null}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Feed de Mensagens com animação de entrada ViewTransition */}
-      <div className="flex-1 overflow-y-auto space-y-3 pr-1 no-scrollbar">
-        {messages.map((msg) => {
-          const isUser = msg.role === 'user';
-
-          return (
-            <ViewTransition key={msg.id} enter="slide-up" default="none">
-              <div
-                className={`flex items-end space-x-2 ${isUser ? 'justify-end' : 'justify-start'}`}
+      {/* Área fixa inferior: Sugestões contextuais + Barra de entrada */}
+      <div className="shrink-0 px-3 pt-1.5 pb-2 bg-[#f7f7f5]">
+        {!isEmpty && !isSending && suggestedQuestions.length > 0 && (
+          <div className="pb-1.5 overflow-x-auto no-scrollbar flex items-center gap-2">
+            {suggestedQuestions.map((q, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => handleSend(q)}
+                className="shrink-0 min-h-[44px] px-3.5 py-2 rounded-full bg-white hover:bg-emerald-50/70 text-[12px] font-semibold text-[#14261c] active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer"
               >
-                {!isUser && (
-                  <VoronLogo size="xs" className="mb-0.5 shrink-0" />
-                )}
-                <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-3 text-xs ${
-                    isUser
-                      ? 'bg-[#0f3928] text-white rounded-br-xs shadow-xs'
-                      : 'bg-white border border-emerald-900/10 text-stone-800 rounded-bl-xs shadow-xs'
-                  }`}
-                >
-                  <FormattedContent content={msg.content} isUser={isUser} />
-                </div>
-              </div>
-            </ViewTransition>
-          );
-        })}
-
-        {isSending && (
-          <ViewTransition enter="fade-in" exit="fade-out" default="none">
-            <div className="flex items-center space-x-2 text-stone-500 text-xs py-2 px-3 bg-white rounded-xl border border-emerald-900/10 max-w-[80%] animate-pulse">
-              <Clock className="w-3.5 h-3.5 text-emerald-700 animate-spin" />
-              <span>Consultando dados no Firebird...</span>
-            </div>
-          </ViewTransition>
+                {q}
+              </button>
+            ))}
+          </div>
         )}
 
-        <div ref={messagesEndRef} />
-      </div>
+        {voiceError && (
+          <p className="text-[11px] font-medium text-rose-700 px-2 pb-1.5">{voiceError}</p>
+        )}
 
-      {/* Sugestões Rápidas em Pílula com área de toque mínima de 44px */}
-      <div className="pt-2 pb-1 overflow-x-auto no-scrollbar flex items-center space-x-2">
-        {suggestedQuestions.map((q, idx) => (
-          <button
-            key={idx}
-            onClick={() => handleSend(q)}
+        <div className="bg-white rounded-[24px] border border-stone-200/90 pl-4 pr-1.5 py-1.5 flex items-end gap-1.5 focus-within:border-[#0f3928] transition-colors">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
+            placeholder={
+              isListening ? 'Ouvindo sua pergunta...' : 'Pergunte qualquer coisa ao sistema...'
+            }
             disabled={isSending}
-            className="flex-shrink-0 min-h-[44px] px-4 py-2 bg-white hover:bg-emerald-50/70 text-stone-700 hover:text-emerald-900 rounded-full text-xs font-medium active:scale-95 transition-all flex items-center space-x-1.5 border border-emerald-900/10 shadow-2xs disabled:opacity-50 cursor-pointer"
-          >
-            <span>{q}</span>
-            <ArrowRight className="w-3 h-3 text-stone-400" />
-          </button>
-        ))}
-      </div>
+            aria-label="Pergunte ao Voron AI"
+            className="flex-1 resize-none bg-transparent py-2.5 text-[15px] leading-snug text-[#14261c] placeholder:text-stone-400 focus:outline-none max-h-28 disabled:opacity-60"
+          />
 
-      {/* Barra de Entrada de Texto com botão ergonomicamente dimensionado */}
-      <div className="relative mt-1.5 pb-1">
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-          placeholder="Pergunte sobre vendas, faturamento..."
-          disabled={isSending}
-          className="w-full min-h-[50px] pl-4 pr-14 rounded-2xl bg-white border border-emerald-900/15 shadow-xs text-xs sm:text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-[#0f3928] focus:ring-1 focus:ring-[#0f3928]/20 transition-all"
-        />
-        <button
-          onClick={() => handleSend()}
-          disabled={!input.trim() || isSending}
-          aria-label="Enviar mensagem"
-          className="absolute right-1.5 top-1 bottom-2 w-11 flex items-center justify-center rounded-xl bg-[#0f3928] text-[#c0ecd6] disabled:opacity-30 disabled:bg-stone-200 disabled:text-stone-400 active:scale-95 transition-all shadow-xs cursor-pointer"
-        >
-          <Send className="w-4 h-4" />
-        </button>
+          {/* Botão de Microfone (Ditado pt-BR via Web Speech API) */}
+          {hasSpeechSupport && !isSending && (
+            <button
+              type="button"
+              onClick={handleToggleVoice}
+              aria-label={isListening ? 'Parar gravação de voz' : 'Falar pergunta pelo microfone'}
+              title={isListening ? 'Parar gravação' : 'Falar pergunta'}
+              className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer ${
+                isListening
+                  ? 'bg-rose-100 text-rose-700 ring-2 ring-rose-400/50'
+                  : 'text-stone-500 hover:bg-stone-100 hover:text-[#0f3928]'
+              }`}
+            >
+              {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            </button>
+          )}
+
+          {/* Botão Enviar / Parar */}
+          {isSending ? (
+            <button
+              type="button"
+              onClick={handleStopGeneration}
+              aria-label="Interromper resposta"
+              title="Interromper resposta"
+              className="w-11 h-11 rounded-full bg-stone-800 text-white flex items-center justify-center shrink-0 active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleSend()}
+              disabled={!input.trim()}
+              aria-label="Enviar mensagem"
+              className="w-11 h-11 rounded-full bg-[#0f3928] text-white flex items-center justify-center shrink-0 disabled:bg-stone-200 disabled:text-stone-400 active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer"
+            >
+              <ArrowUp className="w-5 h-5 stroke-[2.4]" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

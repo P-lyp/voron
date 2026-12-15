@@ -101,7 +101,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
   const mostrarFiscal = Boolean(itensConfig.exibirSaldoFiscal);
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] max-w-md mx-auto">
+    <div className="flex flex-col min-h-full max-w-md mx-auto">
       {/* 1. Barra de Busca Ergonômica (Hitbox 44px e padding proporcional) */}
       <div className="relative pb-2">
         <div className="relative flex items-center">

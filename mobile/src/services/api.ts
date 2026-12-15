@@ -4,6 +4,7 @@ import {
   DashboardDetailType,
   DashboardDetailsResponseDTO,
   ChatMessageDTO,
+  ChatStreamEvent,
   UserProfileDTO,
   CompanyDTO,
   CompanyInviteDTO,
@@ -15,6 +16,7 @@ import {
   CheckEmailResultDTO,
   AppNotificationDTO,
   NotificationFilterDTO,
+  ErpFormaPagamentoDTO,
 } from '@ai-db/shared';
 import { supabase } from './supabase.js';
 
@@ -84,7 +86,8 @@ export async function fetchDashboardDetails(
   dataInicio?: string,
   dataFim?: string,
   busca?: string,
-  statusPedido?: string
+  statusPedido?: string,
+  codForma?: string
 ): Promise<DashboardDetailsResponseDTO> {
   const params = new URLSearchParams({
     companyId,
@@ -95,6 +98,7 @@ export async function fetchDashboardDetails(
   if (dataFim) params.set('dataFim', dataFim);
   if (busca) params.set('busca', busca);
   if (statusPedido) params.set('statusPedido', statusPedido);
+  if (codForma) params.set('codForma', codForma);
 
   const res = await authFetch(`${API_BASE}/dashboard/details?${params.toString()}`);
   if (!res.ok) {
@@ -141,10 +145,86 @@ export async function sendChatMessage(
 
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.error || 'Falha na resposta do Copilot');
+    throw new Error(errorData.message || errorData.error || 'Falha na resposta do Voron AI');
   }
 
   return res.json();
+}
+
+export async function streamChatMessage(
+  message: string,
+  companyId: string = 'empresa-piloto-001',
+  history: Array<{ role: 'user' | 'assistant'; content: string }> | undefined,
+  onEvent: (event: ChatStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await authFetch(`${API_BASE}/chat/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify({ message, companyId, history }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.message || errorData.error || 'Falha na resposta do Voron AI');
+  }
+
+  if (!res.body) {
+    const fallback = await sendChatMessage(message, companyId, history);
+    if (fallback.content) {
+      onEvent({ type: 'delta', text: fallback.content });
+    }
+    if (fallback.blocks && fallback.blocks.length > 0) {
+      onEvent({ type: 'blocks', blocks: fallback.blocks, tableData: fallback.tableData });
+    }
+    if (fallback.suggestedQuestions && fallback.suggestedQuestions.length > 0) {
+      onEvent({ type: 'suggestions', suggestedQuestions: fallback.suggestedQuestions });
+    }
+    onEvent({ type: 'done', toolsUsed: fallback.toolsUsed || [] });
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const processBuffer = () => {
+    const normalized = buffer.replace(/\r\n/g, '\n');
+    const frames = normalized.split('\n\n');
+    buffer = frames.pop() || '';
+
+    for (const frame of frames) {
+      const lines = frame.split('\n');
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const rawJson = line.slice(5).trim();
+        if (!rawJson) continue;
+        try {
+          const parsed = JSON.parse(rawJson) as ChatStreamEvent;
+          onEvent(parsed);
+        } catch {
+          // ignora frames parciais/malformados
+        }
+      }
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    processBuffer();
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    buffer += '\n\n';
+    processBuffer();
+  }
 }
 
 export async function fetchServerStatus(companyId: string = 'empresa-piloto-001') {
@@ -226,6 +306,15 @@ export async function fetchErpVendedores(slug: string) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Erro ao consultar vendedores do ERP');
+  }
+  return res.json();
+}
+
+export async function fetchErpFormasPagamento(slug: string): Promise<{ success: boolean; count: number; data: ErpFormaPagamentoDTO[] }> {
+  const res = await authFetch(`${API_BASE}/admin/companies/${encodeURIComponent(slug)}/erp-formas-pagamento`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao consultar formas de pagamento do ERP');
   }
   return res.json();
 }

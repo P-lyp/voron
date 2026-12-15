@@ -1,4 +1,4 @@
-import { supabase } from './supabase.js';
+import { supabase, getAuthenticatedSupabaseClient } from './supabase.js';
 import {
   CompanyDTO,
   BusinessRules,
@@ -23,6 +23,7 @@ export const DEFAULT_BUSINESS_RULES: BusinessRules = {
     moduloAtivo: 'AMBOS',
     tiposDocumento: ['DP', 'BO'],
     ignorarPrevisoes: true,
+    exibirRecebimentos: true,
   },
   roles_permissions: {
     diretor: {
@@ -157,11 +158,36 @@ export class CompanyService {
     return CompanyService.instance;
   }
 
-  public async getAllCompanies(): Promise<CompanyDTO[]> {
+  public async getAllCompanies(userToken?: string): Promise<CompanyDTO[]> {
     try {
+      const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
+
+      // 1. Tenta via RPC com SECURITY DEFINER (já retorna empresas com tokens agregados)
+      try {
+        const { data: rpcData, error: rpcErr } = await client.rpc('get_all_companies_rpc');
+        if (!rpcErr && Array.isArray(rpcData) && rpcData.length > 0) {
+          return rpcData.map((row: any) => ({
+            id: row.id,
+            slug: row.slug,
+            name: row.name,
+            isActive: row.isActive,
+            activeUntil: row.activeUntil || null,
+            blockedReason: row.blockedReason || null,
+            tokens: row.tokens || [],
+            businessRules: normalizeBusinessRules(row.businessRules),
+            activationCode: row.activationCode || undefined,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          }));
+        }
+      } catch (err: any) {
+        console.warn('[CompanyService] Exceção na RPC get_all_companies_rpc, tentando queries diretas:', err.message);
+      }
+
+      // 2. Fallback via consultas diretas
       const [{ data, error }, { data: tokensData }] = await Promise.all([
-        supabase.from('companies').select('*').order('created_at', { ascending: true }),
-        supabase.from('agent_tokens').select('*').order('created_at', { ascending: false }),
+        client.from('companies').select('*').order('created_at', { ascending: true }),
+        client.from('agent_tokens').select('*').order('created_at', { ascending: false }),
       ]);
 
       if (error || !data) {
@@ -284,11 +310,34 @@ export class CompanyService {
     }
   }
 
-  public async getCompanyTokens(slug: string): Promise<AgentTokenDTO[]> {
+  public async getCompanyTokens(slug: string, userToken?: string): Promise<AgentTokenDTO[]> {
     const company = await this.getCompanyBySlug(slug);
     if (!company || !company.id) return [];
 
-    const { data, error } = await supabase
+    const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
+
+    // 1. Tenta via RPC com SECURITY DEFINER
+    try {
+      const { data: rpcTokens, error: rpcErr } = await client.rpc('get_company_tokens_rpc', {
+        p_company_id: company.id,
+      });
+      if (!rpcErr && Array.isArray(rpcTokens)) {
+        return rpcTokens.map((t: any) => ({
+          id: t.id,
+          companyId: t.companyId,
+          token: t.token,
+          name: t.name,
+          isActive: t.isActive,
+          lastSeenAt: t.lastSeenAt,
+          createdAt: t.createdAt,
+        }));
+      }
+    } catch (err: any) {
+      console.warn('[CompanyService] Exceção na RPC get_company_tokens_rpc, tentando consulta direta:', err.message);
+    }
+
+    // 2. Fallback via consulta direta
+    const { data, error } = await client
       .from('agent_tokens')
       .select('*')
       .eq('company_id', company.id)
@@ -319,7 +368,7 @@ export class CompanyService {
     }));
   }
 
-  public async createCompanyToken(slug: string, customToken?: string, name?: string): Promise<AgentTokenDTO> {
+  public async createCompanyToken(slug: string, customToken?: string, name?: string, userToken?: string): Promise<AgentTokenDTO> {
     const company = await this.getCompanyBySlug(slug);
     if (!company || !company.id) {
       throw new Error(`Empresa com slug [${slug}] não encontrada.`);
@@ -331,7 +380,34 @@ export class CompanyService {
 
     const tokenName = name && name.trim() ? name.trim() : `Agente Local (${new Date().toLocaleDateString('pt-BR')})`;
 
-    const { data, error } = await supabase
+    const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
+
+    // 1. Tenta via RPC com SECURITY DEFINER
+    try {
+      const { data: rpcData, error: rpcErr } = await client.rpc('create_company_token_rpc', {
+        p_company_id: company.id,
+        p_token: token,
+        p_name: tokenName,
+      });
+
+      if (!rpcErr && rpcData) {
+        companyCache.delete(slug);
+        return {
+          id: rpcData.id,
+          companyId: rpcData.companyId,
+          token: rpcData.token,
+          name: rpcData.name,
+          isActive: rpcData.isActive,
+          lastSeenAt: rpcData.lastSeenAt,
+          createdAt: rpcData.createdAt,
+        };
+      }
+    } catch (err: any) {
+      console.warn('[CompanyService] Exceção na RPC create_company_token_rpc, tentando inserção direta:', err.message);
+    }
+
+    // 2. Fallback via inserção direta
+    const { data, error } = await client
       .from('agent_tokens')
       .insert({
         company_id: company.id,
@@ -360,7 +436,12 @@ export class CompanyService {
     };
   }
 
-  public async updateCompanyConfig(slug: string, businessRules: Partial<BusinessRules>, name?: string): Promise<CompanyDTO> {
+  public async updateCompanyConfig(
+    slug: string,
+    businessRules: Partial<BusinessRules>,
+    name?: string,
+    userToken?: string
+  ): Promise<CompanyDTO> {
     const current = await this.getCompanyBySlug(slug);
     const mergedRules: BusinessRules = {
       ...current.businessRules,
@@ -386,13 +467,46 @@ export class CompanyService {
       },
     };
 
+    const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
+
+    // 1. Tenta via RPC com SECURITY DEFINER (imune a restrições de RLS do client)
+    try {
+      const { data: rpcData, error: rpcErr } = await client.rpc('update_company_config_rpc', {
+        p_slug: slug,
+        p_business_rules: mergedRules,
+        p_name: name || null,
+      });
+
+      if (!rpcErr && rpcData) {
+        const updated: CompanyDTO = {
+          id: rpcData.id,
+          slug: rpcData.slug,
+          name: rpcData.name,
+          isActive: rpcData.isActive,
+          activeUntil: rpcData.activeUntil || null,
+          blockedReason: rpcData.blockedReason || null,
+          businessRules: normalizeBusinessRules(rpcData.businessRules),
+          createdAt: rpcData.createdAt,
+          updatedAt: rpcData.updatedAt,
+        };
+        companyCache.set(slug, { company: updated, timestamp: Date.now() });
+        return updated;
+      }
+      if (rpcErr) {
+        console.warn('[CompanyService] RPC update_company_config_rpc falhou, tentando fallback:', rpcErr.message);
+      }
+    } catch (err: any) {
+      console.warn('[CompanyService] Exceção na RPC update_company_config_rpc, tentando fallback:', err.message);
+    }
+
+    // 2. Fallback via query direta
     const updatePayload: Record<string, any> = {
       business_rules: mergedRules,
       updated_at: new Date().toISOString(),
     };
     if (name) updatePayload.name = name;
 
-    const { data, error } = await supabase
+    const { data, error } = await client
       .from('companies')
       .update(updatePayload)
       .eq('slug', slug)
@@ -419,7 +533,13 @@ export class CompanyService {
     return updated;
   }
 
-  public async createCompany(slug: string, name: string, token: string, phone?: string): Promise<CompanyDTO> {
+  public async createCompany(
+    slug: string,
+    name: string,
+    token: string,
+    phone?: string,
+    userToken?: string
+  ): Promise<CompanyDTO> {
     const cleanPrefix = slug.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase();
     const activationCode = `${cleanPrefix || 'LOJA'}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -431,7 +551,39 @@ export class CompanyService {
       },
     };
 
-    const { data: company, error: companyErr } = await supabase
+    const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
+
+    // 1. Tenta via RPC com SECURITY DEFINER
+    try {
+      const { data: rpcData, error: rpcErr } = await client.rpc('create_company_rpc', {
+        p_slug: slug,
+        p_name: name,
+        p_token: token,
+        p_business_rules: businessRules,
+        p_activation_code: activationCode,
+      });
+
+      if (!rpcErr && rpcData) {
+        const companyDTO: CompanyDTO = {
+          id: rpcData.id,
+          slug: rpcData.slug,
+          name: rpcData.name,
+          isActive: rpcData.isActive,
+          tokens: rpcData.token ? [rpcData.token] : [],
+          businessRules: rpcData.businessRules,
+          activationCode: rpcData.activationCode || activationCode,
+          createdAt: rpcData.createdAt,
+          updatedAt: rpcData.updatedAt,
+        };
+        companyCache.set(slug, { company: companyDTO, timestamp: Date.now() });
+        return companyDTO;
+      }
+    } catch (err: any) {
+      console.warn('[CompanyService] Exceção na RPC create_company_rpc, tentando inserção direta:', err.message);
+    }
+
+    // 2. Fallback via query direta
+    const { data: company, error: companyErr } = await client
       .from('companies')
       .insert({
         slug,
@@ -1497,8 +1649,40 @@ export class CompanyService {
     slug: string,
     isActive: boolean,
     activeUntil: string | null,
-    blockedReason?: string | null
+    blockedReason?: string | null,
+    userToken?: string
   ): Promise<CompanyDTO> {
+    const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
+
+    // 1. Tenta via RPC com SECURITY DEFINER
+    try {
+      const { data: rpcData, error: rpcErr } = await client.rpc('update_company_status_rpc', {
+        p_slug: slug,
+        p_is_active: isActive,
+        p_active_until: activeUntil || null,
+        p_blocked_reason: blockedReason !== undefined ? blockedReason : null,
+      });
+
+      if (!rpcErr && rpcData) {
+        companyCache.delete(slug);
+
+        const isSuspended = !isActive || (activeUntil ? new Date(activeUntil).getTime() < Date.now() : false);
+        if (isSuspended) {
+          try {
+            const { AgentManager } = await import('../gateway/agentManager.js');
+            AgentManager.getInstance().disconnectCompanyAgent(slug, 'Empresa suspensa pelo administrador');
+          } catch (err: any) {
+            console.warn('[CompanyService] Falha ao desconectar agente da empresa:', err.message);
+          }
+        }
+
+        return this.getCompanyBySlug(slug);
+      }
+    } catch (err: any) {
+      console.warn('[CompanyService] Exceção na RPC update_company_status_rpc, tentando fallback:', err.message);
+    }
+
+    // 2. Fallback via query direta
     const updatePayload: Record<string, any> = {
       is_active: isActive,
       active_until: activeUntil || null,
@@ -1506,7 +1690,7 @@ export class CompanyService {
       updated_at: new Date().toISOString(),
     };
 
-    const { data, error } = await supabase
+    const { data, error } = await client
       .from('companies')
       .update(updatePayload)
       .eq('slug', slug)

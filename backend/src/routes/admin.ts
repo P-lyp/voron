@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { CompanyService } from '../services/companyService.js';
 import { AgentManager } from '../gateway/agentManager.js';
-import { ErpTipoMovimentoDTO, ErpVendedorDTO, UserRole } from '@ai-db/shared';
+import { ErpTipoMovimentoDTO, ErpVendedorDTO, ErpFormaPagamentoDTO, UserRole } from '@ai-db/shared';
 import { authenticateToken, requireAdmin } from '../middleware/authMiddleware.js';
 
 export const adminRouter = Router();
@@ -16,9 +16,9 @@ adminRouter.use(requireAdmin);
 
 
 // 1. Listar todas as empresas cadastradas com status online ao vivo
-adminRouter.get('/companies', async (_req: Request, res: Response) => {
+adminRouter.get('/companies', async (req: Request, res: Response) => {
   try {
-    const companies = await companyService.getAllCompanies();
+    const companies = await companyService.getAllCompanies(req.user?.token);
     const enriched = companies.map((c) => ({
       ...c,
       isOnline: agentManager.isAgentOnline(c.slug),
@@ -43,7 +43,8 @@ adminRouter.post('/companies', async (req: Request, res: Response) => {
       slug.trim().toLowerCase(),
       name.trim(),
       token.trim(),
-      phone ? String(phone).trim() : undefined
+      phone ? String(phone).trim() : undefined,
+      req.user?.token
     );
     return res.status(201).json(created);
   } catch (err: any) {
@@ -71,7 +72,7 @@ adminRouter.get('/companies/:slug', async (req: Request, res: Response) => {
 adminRouter.get('/companies/:slug/tokens', async (req: Request, res: Response) => {
   try {
     const slug = req.params.slug;
-    const tokens = await companyService.getCompanyTokens(slug);
+    const tokens = await companyService.getCompanyTokens(slug, req.user?.token);
     return res.json({ success: true, count: tokens.length, data: tokens });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -83,7 +84,7 @@ adminRouter.post('/companies/:slug/tokens', async (req: Request, res: Response) 
   try {
     const slug = req.params.slug;
     const { token, name } = req.body || {};
-    const created = await companyService.createCompanyToken(slug, token, name);
+    const created = await companyService.createCompanyToken(slug, token, name, req.user?.token);
     return res.status(201).json(created);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -100,7 +101,7 @@ adminRouter.put('/companies/:slug/config', async (req: Request, res: Response) =
       return res.status(400).json({ error: 'businessRules é obrigatório.' });
     }
 
-    const updated = await companyService.updateCompanyConfig(slug, businessRules, name);
+    const updated = await companyService.updateCompanyConfig(slug, businessRules, name, req.user?.token);
     return res.json(updated);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -121,7 +122,8 @@ adminRouter.put('/companies/:slug/status', async (req: Request, res: Response) =
       slug,
       Boolean(isActive),
       activeUntil || null,
-      blockedReason
+      blockedReason,
+      req.user?.token
     );
     return res.json(updated);
   } catch (err: any) {
@@ -177,7 +179,32 @@ adminRouter.get('/companies/:slug/erp-vendedores', async (req: Request, res: Res
   }
 });
 
-// 7. Teste de conexão e diagnóstico ao vivo com o Firebird
+// 7. Buscar formas de pagamento cadastradas no Firebird do cliente (FFORMAPAG)
+adminRouter.get('/companies/:slug/erp-formas-pagamento', async (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug;
+    if (!agentManager.isAgentOnline(slug)) {
+      return res.status(503).json({
+        error: 'O agente local da empresa está offline. Conecte o servidor da loja para consultar as formas de pagamento.',
+      });
+    }
+
+    const rows = await agentManager.sendQuery(slug, 'consultar_formas_pagamento_erp', {}, 10000);
+    const formas: ErpFormaPagamentoDTO[] = Array.isArray(rows)
+      ? rows.map((r: any) => ({
+          codforma: String(r.CODFORMA || '').trim(),
+          descricao: String(r.DESCRICAO || '').trim(),
+          inativo: r.INATIVO,
+        }))
+      : [];
+
+    return res.json({ success: true, count: formas.length, data: formas });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 8. Teste de conexão e diagnóstico ao vivo com o Firebird
 adminRouter.post('/companies/:slug/test-connection', async (req: Request, res: Response) => {
   try {
     const slug = req.params.slug;

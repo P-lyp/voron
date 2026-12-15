@@ -1,7 +1,7 @@
 import React from 'react';
-import { Award, ArrowRight, PackageSearch } from 'lucide-react';
+import { Award, PackageSearch } from 'lucide-react';
 import { DashboardPeriod } from '@ai-db/shared';
-import { startTransition, addTransitionType } from '../../utils/view-transitions.js';
+import { startTransition } from '../../utils/view-transitions.js';
 import { formatCurrency, toSentenceCase } from '../../utils/formatters.js';
 
 export interface TopProductItem {
@@ -19,7 +19,6 @@ export interface CardProdutosProps {
   periodLabel: string;
   isPrivacyMode: boolean;
   isPeriodLoading?: boolean;
-  onNavigateToCopilot: () => void;
   onPeriodChange: (p: DashboardPeriod) => void;
 }
 
@@ -30,7 +29,6 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
   periodLabel,
   isPrivacyMode,
   isPeriodLoading = false,
-  onNavigateToCopilot,
   onPeriodChange,
 }) => {
   return (
@@ -49,23 +47,6 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
             </p>
           </div>
         </div>
-        <button
-          onClick={() => {
-            if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-              navigator.vibrate?.(10);
-            }
-            startTransition(() => {
-              addTransitionType('nav-forward');
-              onNavigateToCopilot();
-            });
-          }}
-          aria-label="Visualizar todos os produtos no Voron AI"
-          title="Analisar produtos no Voron AI"
-          className="w-11 h-11 rounded-xl flex items-center justify-center text-stone-500 hover:text-emerald-900 hover:bg-stone-100 active:scale-95 transition-all cursor-pointer"
-          type="button"
-        >
-          <ArrowRight className="w-4 h-4 stroke-[2]" />
-        </button>
       </div>
 
       <div className={`transition-opacity duration-150 ${isPeriodLoading ? 'opacity-40' : 'opacity-100'}`}>

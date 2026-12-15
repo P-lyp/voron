@@ -63,7 +63,7 @@ export class AgentTunnel {
       targetGatewayUrl = targetGatewayUrl.replace(/^wss:\/\//i, 'ws://');
     }
 
-    const version = this.options.agentVersion || process.env.AGENT_VERSION || '1.0.0';
+    const version = this.options.agentVersion || process.env.AGENT_VERSION || '2.0.0';
     console.log(`Conectando ao Gateway em nuvem: ${targetGatewayUrl} (Voron - Agente Local v${version})...`);
 
     this.ws = new WebSocket(targetGatewayUrl, {
@@ -125,7 +125,7 @@ export class AgentTunnel {
 
   private startHeartbeat(): void {
     const interval = this.options.heartbeatIntervalMs || 30000;
-    const version = this.options.agentVersion || process.env.AGENT_VERSION || '1.0.0';
+    const version = this.options.agentVersion || process.env.AGENT_VERSION || '2.0.0';
 
     this.heartbeatTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -168,7 +168,7 @@ export class AgentTunnel {
           gatewayUrl: this.options.gatewayUrl,
           companyId: this.options.companyId,
           agentToken: this.options.agentToken,
-          currentVersion: this.options.agentVersion || process.env.AGENT_VERSION || '1.0.0',
+          currentVersion: this.options.agentVersion || process.env.AGENT_VERSION || '2.0.0',
         },
         (progress) => {
           if (this.ws && this.ws.readyState === WebSocket.OPEN) {

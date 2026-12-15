@@ -1,6 +1,6 @@
 # Guia de Implantação e Instalação do Agente Local ERP (Firebird)
 
-Este documento descreve o procedimento passo a passo para empacotar, instalar e gerenciar o **Agente Local AI DB** no servidor ou computador da loja de clientes que utilizam o ERP TGA Sistemas (ou qualquer ERP sobre banco de dados Firebird).
+Este documento descreve o procedimento passo a passo para empacotar, instalar e gerenciar o **Voron - Agente Local** no servidor ou computador da loja de clientes que utilizam o ERP TGA Sistemas (ou qualquer ERP sobre banco de dados Firebird).
 
 ---
 
@@ -13,7 +13,7 @@ O agente é composto por três componentes integrados que garantem estabilidade 
 │                    ARQUITETURA LOCAL DO AGENTE              │
 ├──────────────────────────────┬──────────────────────────────┤
 │ 1. Serviço do Windows        │ • Inicia no boot do Windows  │
-│    (AI-DB-Agent-Service.exe) │ • Roda sem usuário logado    │
+│    (Voron-Agent-Service.exe) │ • Roda sem usuário logado    │
 │    [Sessão 0 - Headless]     │ • Auto-recuperação se cair   │
 │                              │ • Conectado 24/7 ao Firebird │
 ├──────────────────────────────┼──────────────────────────────┤
@@ -47,8 +47,8 @@ Ao enviar o agente para o cliente, compacte em um arquivo ZIP (ex: `Agente-ERP-F
 C:\Voron-Agente\
 ├── VoronTray.exe                 (Aplicativo da bandeja do relógio - Voron ERP)
 ├── ConfigVoron.exe               (Configurador visual com teste de banco)
-├── AI-DB-Agent-Service.exe       (Executável do serviço Windows - WinSW)
-├── AI-DB-Agent-Service.xml       (Configuração do serviço e auto-recuperação)
+├── Voron-Agent-Service.exe       (Executável do serviço Windows - WinSW)
+├── Voron-Agent-Service.xml       (Configuração do serviço e auto-recuperação)
 ├── instalar-servico.bat          (Script de instalação com 1 clique)
 ├── desinstalar-servico.bat       (Script de remoção limpa)
 ├── .env                          (Arquivo com os parâmetros de conexão)
@@ -67,7 +67,7 @@ C:\Voron-Agente\
 
 ### Passo 1: Descompactar os Arquivos
 1. Crie uma pasta permanente no computador da loja, por exemplo:
-   `C:\AI-DB-Agente` ou `C:\TGA\AI-DB-Agente`
+   `C:\Voron-Agente` ou `C:\TGA\Voron-Agente`
 2. Extraia todo o conteúdo do arquivo ZIP nessa pasta.
 
 ### Passo 2: Configurar o Banco de Dados (1 minuto)
@@ -90,7 +90,7 @@ C:\Voron-Agente\
 1. Clique com o **botão direito** no arquivo **`instalar-servico.bat`**.
 2. Selecione a opção **"Executar como Administrador"**.
 3. O script executará automaticamente:
-   * O registro do serviço nativo do Windows: `AI DB - Agente Local Firebird`.
+   * O registro do serviço nativo do Windows: `Voron - Agente Local` (`VoronAgentService`).
    * A configuração de inicialização **Automática** com o Windows.
    * A inicialização imediata do serviço em segundo plano.
    * A adição do **`VoronTray.exe`** para abrir sozinho ao ligar o computador.
@@ -137,5 +137,5 @@ Caso seja necessário remover o agente do computador do cliente:
 ## 8. Recomendação para Distribuição em Larga Escala
 
 Para distribuir o agente comercialmente para dezenas ou centenas de clientes de forma profissional:
-* Recomenda-se compilar a pasta em um arquivo instalador único (ex: `Instalador_Agente_Setup.exe`) utilizando o **Inno Setup** (gratuito e amplamente utilizado na indústria brasileira de software).
-* O assistente cuidará da extração para `C:\Program Files\AI DB Agente` e disparará o `instalar-servico.bat` de forma totalmente silenciosa para o cliente.
+* Recomenda-se compilar a pasta em um arquivo instalador único (ex: `Setup-Voron-Agente-v2.0.0.exe`) utilizando o **Inno Setup** (gratuito e amplamente utilizado na indústria brasileira de software).
+* O assistente cuidará da extração para `C:\Voron-Agente` e executará o registro de `Voron-Agent-Service.exe` de forma totalmente silenciosa para o cliente.

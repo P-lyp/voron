@@ -4,6 +4,7 @@
 
 export type ToolName =
   | 'consultar_resumo_vendas'
+  | 'consultar_vendas_por_mes'
   | 'consultar_ranking_produtos'
   | 'consultar_ranking_clientes'
   | 'consultar_fluxo_financeiro'
@@ -15,6 +16,8 @@ export type ToolName =
   | 'consultar_pedidos_orcamentos'
   | 'cadastrar_cliente_erp'
   | 'consultar_clientes_erp'
+  | 'consultar_formas_pagamento_erp'
+  | 'consultar_recebimentos_formas_pagamento'
   | 'executar_consulta_leitura_segura';
 
 // DTO de Consulta Direta de Itens do ERP
@@ -134,6 +137,7 @@ export interface DashboardOverviewDTO {
   payablesToday: number;
   topProducts: DashboardTopProduct[];
   cardsConfig?: DashboardCardConfigItem[];
+  paymentBreakdown?: DashboardPaymentBreakdownDTO;
   updatedAt: string;
   periodLabel?: string;
   periodDateRange?: {
@@ -142,6 +146,26 @@ export interface DashboardOverviewDTO {
   };
   dailyGoal?: number;
   dailyGoalEnabled?: boolean;
+}
+
+export interface ErpFormaPagamentoDTO {
+  codforma: string;
+  descricao: string;
+  inativo?: string | boolean | null;
+}
+
+export interface DashboardPaymentMethodItemDTO {
+  codforma: string;
+  nomeForma: string;
+  totalRecebido: number;
+  quantidade: number;
+  percentual: number;
+}
+
+export interface DashboardPaymentBreakdownDTO {
+  totalRecebido: number;
+  totalTitulos: number;
+  items: DashboardPaymentMethodItemDTO[];
 }
 
 export type DashboardPeriod =
@@ -158,7 +182,7 @@ export type DashboardPeriod =
   | 'total';
 
 // DTOs de Detalhes dos Cards da Visão Geral (Drill-Down Drawer)
-export type DashboardDetailType = 'faturamento' | 'orcamentos' | 'receber' | 'pagar';
+export type DashboardDetailType = 'faturamento' | 'orcamentos' | 'receber' | 'pagar' | 'recebimentos_formas';
 
 export interface DashboardOrderItemDTO {
   idMov: number;
@@ -184,6 +208,21 @@ export interface DashboardFinancialItemDTO {
   statusLan: string;
 }
 
+// Lançamentos Baixados / Quitados (Conferência de Caixa)
+export interface DashboardSettledItemDTO {
+  idLan: number;
+  numeroDocumento?: string;
+  parcela?: string;
+  codForma?: string;
+  nomeForma?: string;
+  nomeCliente: string;
+  historico?: string;
+  dataBaixa: string;
+  valorOriginal: number;
+  valorBaixado: number;
+  statusLan: string;
+}
+
 export interface DashboardDetailsResponseDTO {
   tipo: DashboardDetailType;
   period: DashboardPeriod;
@@ -192,7 +231,61 @@ export interface DashboardDetailsResponseDTO {
   totalValor: number;
   orders?: DashboardOrderItemDTO[];
   financial?: DashboardFinancialItemDTO[];
+  settled?: DashboardSettledItemDTO[];
 }
+
+// Blocos visuais estruturados renderizados nas respostas do Voron AI
+export type ChatContentBlock =
+  | {
+      type: 'kpi_summary';
+      title: string;
+      primaryLabel: string;
+      primaryValue: number;
+      isCurrency?: boolean;
+      secondaryMetrics?: Array<{
+        label: string;
+        value: string | number;
+        isCurrency?: boolean;
+      }>;
+    }
+  | {
+      type: 'product_list';
+      title?: string;
+      items: ItemProdutoDTO[];
+      itensConfig?: ItensConfig;
+    }
+  | {
+      type: 'customer_list';
+      title?: string;
+      customers: CustomerErpDTO[];
+    }
+  | {
+      type: 'chart_bar';
+      title: string;
+      subtitle?: string;
+      valueFormat: 'currency' | 'number';
+      items: Array<{
+        label: string;
+        value: number;
+        hint?: string;
+      }>;
+    }
+  | {
+      type: 'table';
+      title?: string;
+      columns: Array<{
+        key: string;
+        label: string;
+        format?: 'currency' | 'number' | 'date' | 'text';
+      }>;
+      rows: Array<Record<string, any>>;
+    }
+  | {
+      type: 'registration_link';
+      companySlug: string;
+      companyName: string;
+      modo: 'direto' | 'pre_aprovacao';
+    };
 
 // Mensagens do Chat Copilot
 export interface ChatMessageDTO {
@@ -201,8 +294,40 @@ export interface ChatMessageDTO {
   content: string;
   createdAt: string;
   tableData?: Array<Record<string, any>>;
+  blocks?: ChatContentBlock[];
   suggestedQuestions?: string[];
+  toolsUsed?: string[];
 }
+
+// Eventos SSE do Streaming do Voron AI
+export type ChatStreamEvent =
+  | {
+      type: 'status';
+      step: 'thinking' | 'tool' | 'generating';
+      toolName?: string;
+      label: string;
+    }
+  | {
+      type: 'delta';
+      text: string;
+    }
+  | {
+      type: 'blocks';
+      blocks: ChatContentBlock[];
+      tableData?: Array<Record<string, any>>;
+    }
+  | {
+      type: 'suggestions';
+      suggestedQuestions: string[];
+    }
+  | {
+      type: 'done';
+      toolsUsed: string[];
+    }
+  | {
+      type: 'error';
+      message: string;
+    };
 
 // ==========================================
 // Configurações Multi-Tenant & Regras ERP
@@ -290,6 +415,9 @@ export interface BusinessRules {
     moduloAtivo: 'RECEBER' | 'PAGAR' | 'AMBOS';
     tiposDocumento: string[];
     ignorarPrevisoes: boolean;
+    exibirRecebimentos?: boolean;
+    formasPagamentoSelecionadas?: string[];
+    agruparOutrasFormas?: boolean;
   };
   roles_permissions: {
     diretor: RolePermissions;

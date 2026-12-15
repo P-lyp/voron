@@ -1,14 +1,43 @@
-import dotenv from 'dotenv';
+import fs from 'fs';
 import net from 'net';
+import path from 'path';
+import { loadVoronConfig } from './config.js';
 import { AgentTunnel } from './tunnel.js';
 import { AgentUpdater } from './updater.js';
 
-dotenv.config();
+function resolveInstalledAgentVersion(configVersion?: string): string {
+  const candidates = [
+    path.resolve(__dirname, '..'),
+    path.resolve(__dirname, '..', '..'),
+    path.resolve(__dirname, '..', '..', '..'),
+    path.join(process.cwd(), 'agent'),
+    process.cwd(),
+    path.dirname(process.execPath),
+    'C:\\Voron-Agente',
+  ];
 
-const AGENT_VERSION = process.env.AGENT_VERSION || '1.0.0';
+  for (const dir of candidates) {
+    const pkgPath = path.join(dir, 'package.json');
+    if (!fs.existsSync(pkgPath)) continue;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (pkg?.name === '@ai-db/agent' && typeof pkg?.version === 'string' && pkg.version.trim()) {
+        return pkg.version.trim();
+      }
+    } catch {
+      // Ignora package.json ilegível e continua buscando
+    }
+  }
+
+  return configVersion || process.env.AGENT_VERSION || '3.0.0';
+}
+
+const config = loadVoronConfig();
+const AGENT_VERSION = resolveInstalledAgentVersion(config.version);
+process.env.AGENT_VERSION = AGENT_VERSION;
 
 // Trava de Instância Única: garante que jamais haverá dois processos do agente competindo pela mesma empresa
-const LOCK_PORT = Number(process.env.AGENT_LOCK_PORT) || 3059;
+const LOCK_PORT = config.service.lockPort;
 const lockServer = net.createServer();
 
 lockServer.on('error', (err: any) => {
@@ -21,9 +50,9 @@ lockServer.on('error', (err: any) => {
   }
 });
 
-const companyId = process.env.COMPANY_ID || 'empresa-piloto-001';
-const agentToken = process.env.AGENT_TOKEN || 'token-secreto-agente-001';
-const gatewayUrl = process.env.CLOUD_GATEWAY_URL || 'wss://voronapi.onrender.com/agent-tunnel';
+const companyId = config.gateway.companyId;
+const agentToken = config.gateway.agentToken;
+const gatewayUrl = config.gateway.url;
 
 console.log('==================================================');
 console.log('VORON - AGENTE LOCAL (FIREBIRD 5.0)');

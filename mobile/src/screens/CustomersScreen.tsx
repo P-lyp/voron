@@ -160,7 +160,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-24 animate-fade-in">
+    <div className="space-y-4 pb-6 animate-fade-in">
       {/* Barra de Ação Superior Refinada (Apple HIG & M3) */}
       <div className="flex items-center justify-between gap-3 pt-0.5">
         <p className="text-xs text-stone-500 font-medium">

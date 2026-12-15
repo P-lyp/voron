@@ -25,10 +25,15 @@ set SCRIPT_DIR=%~dp0
 cd /d "%SCRIPT_DIR%"
 
 echo [1/3] Parando Servico do Windows...
-AI-DB-Agent-Service.exe stop >nul 2>&1
+if exist "Voron-Agent-Service.exe" Voron-Agent-Service.exe stop >nul 2>&1
+if exist "AI-DB-Agent-Service.exe" AI-DB-Agent-Service.exe stop >nul 2>&1
+sc.exe stop VoronAgentService >nul 2>&1
+sc.exe stop AIDBAgentService >nul 2>&1
 
 echo [2/3] Removendo Servico do Windows...
-AI-DB-Agent-Service.exe uninstall
+if exist "Voron-Agent-Service.exe" Voron-Agent-Service.exe uninstall
+if exist "AI-DB-Agent-Service.exe" AI-DB-Agent-Service.exe uninstall >nul 2>&1
+sc.exe delete AIDBAgentService >nul 2>&1
 
 echo [3/3] Removendo inicializacao automatica da Bandeja...
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "VoronTray" /f >nul 2>&1

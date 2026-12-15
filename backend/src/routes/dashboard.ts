@@ -10,6 +10,9 @@ import {
   DashboardDetailsResponseDTO,
   DashboardOrderItemDTO,
   DashboardFinancialItemDTO,
+  DashboardPaymentBreakdownDTO,
+  DashboardPaymentMethodItemDTO,
+  DashboardSettledItemDTO,
 } from '@ai-db/shared';
 
 export const dashboardRouter = Router();
@@ -195,6 +198,7 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
     const tiposDocumento = company.businessRules?.financeiro?.tiposDocumento || ['DP', 'BO'];
     const excluirPrevisao = company.businessRules?.financeiro?.ignorarPrevisoes ?? true;
     const moduloFinanceiro = company.businessRules?.financeiro?.moduloAtivo || 'AMBOS';
+    const exibirRecebimentos = company.businessRules?.financeiro?.exibirRecebimentos !== false;
 
     // Checagem de quais cards estão habilitados para a empresa
     const isCardAtivo = (id: string) => {
@@ -211,7 +215,7 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
     const prevPeriod = getPreviousPeriodDates(period, dataInicio, dataFim);
 
     // Consultas paralelas através do túnel reverso apenas para os módulos ativos (economia de chamadas ao Firebird)
-    const [salesSummary, prevSalesSummary, quotesSummary, topProductsData, financeData] = await Promise.all([
+    const [salesSummary, prevSalesSummary, quotesSummary, topProductsData, financeData, paymentMethodsData] = await Promise.all([
       faturamentoAtivo
         ? manager.sendQuery(companyId, 'consultar_resumo_vendas', {
             period,
@@ -267,6 +271,15 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
             tipo: moduloFinanceiro,
           }).catch(() => [])
         : Promise.resolve([]),
+
+      financeiroAtivo && exibirRecebimentos
+        ? manager.sendQuery(companyId, 'consultar_recebimentos_formas_pagamento', {
+            period,
+            dataInicio,
+            dataFim,
+            consolidado: true,
+          }).catch(() => [])
+        : Promise.resolve(null),
     ]);
 
     const salesItem = salesSummary?.[0] || { TOTAL_VENDAS: 0, FATURAMENTO_TOTAL: 0, TICKET_MEDIO: 0 };
@@ -326,6 +339,69 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
       }
     }
 
+    // Processamento do Breakdown de Formas de Pagamento (Recebimentos Baixados - FLAN)
+    let paymentBreakdown: DashboardPaymentBreakdownDTO | undefined = undefined;
+    if (financeiroAtivo && exibirRecebimentos && Array.isArray(paymentMethodsData)) {
+      const formasSelecionadas = company.businessRules?.financeiro?.formasPagamentoSelecionadas;
+      const agruparOutras = company.businessRules?.financeiro?.agruparOutrasFormas !== false;
+
+      let totalGeralRecebido = 0;
+      let totalGeralTitulos = 0;
+      const itemsMap = new Map<string, { codforma: string; nomeForma: string; totalRecebido: number; quantidade: number }>();
+      let outrasTotal = 0;
+      let outrasQtd = 0;
+
+      for (const row of paymentMethodsData) {
+        const cod = String(row.CODFORMA || '').trim();
+        const nome = String(row.NOME_FORMA || 'Outras Formas').trim();
+        const valor = Number(row.TOTAL_RECEBIDO || 0);
+        const qtd = Number(row.QTD_RECEBIMENTOS || 0);
+
+        totalGeralRecebido += valor;
+        totalGeralTitulos += qtd;
+
+        const isSelected = !formasSelecionadas || formasSelecionadas.length === 0 || formasSelecionadas.includes(cod);
+
+        if (isSelected) {
+          const key = cod || 'SEM_FORMA';
+          const existing = itemsMap.get(key) || { codforma: cod, nomeForma: nome, totalRecebido: 0, quantidade: 0 };
+          existing.totalRecebido += valor;
+          existing.quantidade += qtd;
+          itemsMap.set(key, existing);
+        } else {
+          outrasTotal += valor;
+          outrasQtd += qtd;
+        }
+      }
+
+      const breakdownItems: DashboardPaymentMethodItemDTO[] = Array.from(itemsMap.values()).map((it) => ({
+        codforma: it.codforma,
+        nomeForma: it.nomeForma,
+        totalRecebido: it.totalRecebido,
+        quantidade: it.quantidade,
+        percentual: totalGeralRecebido > 0 ? Number(((it.totalRecebido / totalGeralRecebido) * 100).toFixed(1)) : 0,
+      }));
+
+      // Ordenar por maior volume recebido
+      breakdownItems.sort((a, b) => b.totalRecebido - a.totalRecebido);
+
+      if (agruparOutras && outrasTotal > 0) {
+        breakdownItems.push({
+          codforma: 'OUTRAS',
+          nomeForma: 'Outras Formas',
+          totalRecebido: outrasTotal,
+          quantidade: outrasQtd,
+          percentual: totalGeralRecebido > 0 ? Number(((outrasTotal / totalGeralRecebido) * 100).toFixed(1)) : 0,
+        });
+      }
+
+      paymentBreakdown = {
+        totalRecebido: totalGeralRecebido,
+        totalTitulos: totalGeralTitulos,
+        items: breakdownItems,
+      };
+    }
+
     // Mapeamento dinâmico dos produtos da tabela TMOVITENS vinculada com TMOV via IDMOV
     const topProducts: DashboardTopProduct[] = (topProductsData || []).map((p: any) => {
       const itemTotal = Number(p.VALOR_TOTAL || 0);
@@ -358,6 +434,7 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
       payablesToday: totalPayables,
       topProducts,
       cardsConfig,
+      paymentBreakdown,
       dailyGoal,
       dailyGoalEnabled,
       updatedAt: new Date().toISOString(),
@@ -522,6 +599,65 @@ dashboardRouter.get('/details', async (req: Request, res: Response) => {
         count: financial.length,
         totalValor,
         financial,
+      };
+      return res.json(response);
+    }
+
+    if (tipo === 'recebimentos_formas') {
+      const exibirRecebimentos = company.businessRules?.financeiro?.exibirRecebimentos !== false;
+      if (!exibirRecebimentos) {
+        return res.status(403).json({
+          error: 'FEATURE_DISABLED',
+          message: 'A visualização de recebimentos por formas de pagamento está desabilitada para esta empresa.',
+        });
+      }
+
+      const codForma = (req.query.codForma as string | undefined)?.trim();
+      const formasSelecionadas = company.businessRules?.financeiro?.formasPagamentoSelecionadas;
+      const rows = await manager.sendQuery(companyId, 'consultar_recebimentos_formas_pagamento', {
+        period,
+        dataInicio,
+        dataFim,
+        consolidado: false,
+        codForma: codForma || undefined,
+        formasMarcadas: formasSelecionadas,
+        limite: 1000,
+      });
+
+      let settled: DashboardSettledItemDTO[] = (rows || []).map((r: any) => ({
+        idLan: Number(r.IDLAN),
+        numeroDocumento: r.NUMERODOCUMENTO ? String(r.NUMERODOCUMENTO).trim() : undefined,
+        parcela: r.PARCELA ? String(r.PARCELA).trim() : undefined,
+        codForma: r.CODFORMA ? String(r.CODFORMA).trim() : undefined,
+        nomeForma: String(r.NOME_FORMA || 'Não Identificado').trim(),
+        nomeCliente: String(r.NOMECLIENTE || 'Diversos').trim(),
+        historico: r.HISTORICO ? String(r.HISTORICO).trim() : undefined,
+        dataBaixa: r.DATABAIXA ? String(r.DATABAIXA).split('T')[0] : '',
+        valorOriginal: Number(r.VALORORIGINAL || 0),
+        valorBaixado: Number(r.VALORBAIXADO || 0),
+        statusLan: String(r.STATUSLAN || 'B').trim(),
+      }));
+
+      // Filtro local por busca textual se houver
+      if (busca) {
+        const query = busca.toLowerCase();
+        settled = settled.filter(
+          (item) =>
+            item.nomeCliente.toLowerCase().includes(query) ||
+            (item.numeroDocumento && item.numeroDocumento.toLowerCase().includes(query)) ||
+            (item.nomeForma && item.nomeForma.toLowerCase().includes(query)) ||
+            (item.historico && item.historico.toLowerCase().includes(query))
+        );
+      }
+
+      const totalValor = settled.reduce((acc, curr) => acc + curr.valorBaixado, 0);
+
+      const response: DashboardDetailsResponseDTO = {
+        tipo,
+        period,
+        count: settled.length,
+        totalValor,
+        settled,
       };
       return res.json(response);
     }

@@ -32,13 +32,103 @@ function resolveBridgeScript(): string {
   return bestCandidate;
 }
 
+let _cachedPythonBin: string | null = null;
+
+function resolvePythonExecutable(): string {
+  if (_cachedPythonBin && (_cachedPythonBin === 'python' || fs.existsSync(_cachedPythonBin))) {
+    return _cachedPythonBin;
+  }
+
+  // 1. Variável de ambiente explícita
+  if (process.env.PYTHON_PATH && fs.existsSync(process.env.PYTHON_PATH)) {
+    console.log(`[Executor] Utilizando interpretador Python configurado via PYTHON_PATH: ${process.env.PYTHON_PATH}`);
+    _cachedPythonBin = process.env.PYTHON_PATH;
+    return _cachedPythonBin;
+  }
+  if (process.env.PYTHON_EXECUTABLE && fs.existsSync(process.env.PYTHON_EXECUTABLE)) {
+    console.log(`[Executor] Utilizando interpretador Python configurado via PYTHON_EXECUTABLE: ${process.env.PYTHON_EXECUTABLE}`);
+    _cachedPythonBin = process.env.PYTHON_EXECUTABLE;
+    return _cachedPythonBin;
+  }
+
+  // 2. Busca nas configurações JSON voron.config.json
+  const configCandidates = [
+    path.resolve(process.cwd(), 'voron.config.json'),
+    path.resolve(process.cwd(), '../voron.config.json'),
+    path.resolve(__dirname, 'voron.config.json'),
+    path.resolve(__dirname, '../voron.config.json'),
+    'C:\\Voron-Agente\\voron.config.json',
+  ];
+  for (const cfgPath of configCandidates) {
+    if (fs.existsSync(cfgPath)) {
+      try {
+        const raw = fs.readFileSync(cfgPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed.pythonPath && fs.existsSync(parsed.pythonPath)) {
+          console.log(`[Executor] Interpretador Python resolvido do voron.config.json: ${parsed.pythonPath}`);
+          _cachedPythonBin = parsed.pythonPath;
+          return parsed.pythonPath;
+        }
+      } catch {}
+    }
+  }
+
+  // 3. Candidatos automáticos no Windows
+  const candidates: string[] = [];
+
+  // Se LOCALAPPDATA estiver definido (processo de usuário comum)
+  if (process.env.LOCALAPPDATA) {
+    for (const ver of ['Python313', 'Python312', 'Python311', 'Python310']) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', ver, 'python.exe'));
+    }
+  }
+
+  // Se estiver rodando como serviço (LocalSystem), vasculhar perfis em C:\Users
+  const systemDrive = process.env.SystemDrive || 'C:';
+  const usersDir = path.join(systemDrive, 'Users');
+  if (fs.existsSync(usersDir)) {
+    try {
+      const userFolders = fs.readdirSync(usersDir);
+      for (const u of userFolders) {
+        if (u === 'Public' || u === 'Default' || u === 'All Users') continue;
+        const pythonBasePath = path.join(usersDir, u, 'AppData', 'Local', 'Programs', 'Python');
+        if (fs.existsSync(pythonBasePath)) {
+          const pyVersions = fs.readdirSync(pythonBasePath);
+          for (const ver of pyVersions) {
+            candidates.push(path.join(pythonBasePath, ver, 'python.exe'));
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Program Files (instalado para todos os usuários)
+  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  for (const ver of ['Python313', 'Python312', 'Python311', 'Python310']) {
+    candidates.push(path.join(progFiles, ver, 'python.exe'));
+    candidates.push(path.join(progFiles, 'Python', ver, 'python.exe'));
+  }
+
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      console.log(`[Executor] Interpretador Python resolvido dinamicamente: ${c}`);
+      _cachedPythonBin = c;
+      return _cachedPythonBin;
+    }
+  }
+
+  _cachedPythonBin = 'python';
+  return _cachedPythonBin;
+}
+
 const BRIDGE_SCRIPT = resolveBridgeScript();
 
 export async function executeTool(request: QueryRequestEnvelope): Promise<QueryResponseEnvelope> {
   const startTime = Date.now();
+  const pythonBin = resolvePythonExecutable();
   
   return new Promise((resolve) => {
-    const pythonProcess = spawn('python', [BRIDGE_SCRIPT], {
+    const pythonProcess = spawn(pythonBin, [BRIDGE_SCRIPT], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {

@@ -210,7 +210,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onOpenAdminLo
                   Acessar sua Conta
                 </h1>
                 <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                  Inteligência executiva Voron conectada em tempo real com seu ERP Firebird.
+                  A inteligência Voron conectada em tempo real ao seu sistema.
                 </p>
               </>
             )}

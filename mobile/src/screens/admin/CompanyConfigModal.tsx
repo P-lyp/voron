@@ -30,6 +30,10 @@ import {
   Bell,
   BarChart3,
   Target,
+  CreditCard,
+  Search,
+  Wallet,
+  Info,
 } from 'lucide-react';
 import {
   CompanyDTO,
@@ -40,6 +44,7 @@ import {
   CompanyInviteDTO,
   UserRole,
   ErpVendedorDTO,
+  ErpFormaPagamentoDTO,
   DEFAULT_DASHBOARD_CARDS,
   DashboardCardConfigItem,
   DashboardCardId,
@@ -49,6 +54,7 @@ import {
 import {
   updateCompanyConfig,
   fetchErpMovimentos,
+  fetchErpFormasPagamento,
   testCompanyConnection,
   fetchCompanyTokens,
   createCompanyToken,
@@ -88,6 +94,9 @@ const defaultBusinessRules: BusinessRules = {
     moduloAtivo: 'AMBOS',
     tiposDocumento: ['DP', 'BO'],
     ignorarPrevisoes: true,
+    exibirRecebimentos: true,
+    formasPagamentoSelecionadas: [],
+    agruparOutrasFormas: true,
   },
   roles_permissions: {
     diretor: {
@@ -292,6 +301,12 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   const [isLoadingErp, setIsLoadingErp] = useState(false);
   const [erpError, setErpError] = useState<string | null>(null);
 
+  // Estados de Formas de Pagamento no ERP (FFORMAPAG)
+  const [erpFormas, setErpFormas] = useState<ErpFormaPagamentoDTO[]>([]);
+  const [isLoadingFormas, setIsLoadingFormas] = useState(false);
+  const [formasError, setFormasError] = useState<string | null>(null);
+  const [searchForma, setSearchForma] = useState('');
+
   // Diagnóstico
   const [diagResult, setDiagResult] = useState<{
     online: boolean;
@@ -479,6 +494,63 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
       loadTokens();
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'financeiro' && erpFormas.length === 0) {
+      handleLoadErpFormas();
+    }
+  }, [activeTab]);
+
+  const handleLoadErpFormas = async () => {
+    setIsLoadingFormas(true);
+    setFormasError(null);
+    try {
+      const res = await fetchErpFormasPagamento(company.slug);
+      if (res.data) {
+        setErpFormas(res.data);
+      }
+    } catch (err: any) {
+      setFormasError(err.message || 'Falha ao buscar formas de pagamento do ERP.');
+    } finally {
+      setIsLoadingFormas(false);
+    }
+  };
+
+  const toggleFormaPagamento = (cod: string) => {
+    setRules((prev) => {
+      const current = prev.financeiro?.formasPagamentoSelecionadas || [];
+      const exists = current.includes(cod);
+      const updated = exists ? current.filter((c) => c !== cod) : [...current, cod];
+      return {
+        ...prev,
+        financeiro: {
+          ...prev.financeiro,
+          formasPagamentoSelecionadas: updated,
+        },
+      };
+    });
+  };
+
+  const handleSelectAllFormas = () => {
+    const allCodes = erpFormas.map((f) => f.codforma);
+    setRules((prev) => ({
+      ...prev,
+      financeiro: {
+        ...prev.financeiro,
+        formasPagamentoSelecionadas: allCodes,
+      },
+    }));
+  };
+
+  const handleClearAllFormas = () => {
+    setRules((prev) => ({
+      ...prev,
+      financeiro: {
+        ...prev.financeiro,
+        formasPagamentoSelecionadas: [],
+      },
+    }));
+  };
 
   // Carrega movimentos do ERP ao abrir a aba se ainda não foram carregados
   const handleLoadErpMovimentos = async () => {
@@ -2089,8 +2161,222 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                   </div>
                 </label>
               </div>
-            </div>
-          )}
+
+              {/* Breakdown de Formas de Pagamento (Recebimentos Baixados) */}
+              <div className="pt-5 border-t border-stone-100 space-y-4">
+                {/* Master Switch Card (Apple HIG & M3) */}
+                <div className="p-4 rounded-2xl bg-white border border-stone-200/90 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
+                          rules.financeiro?.exibirRecebimentos !== false
+                            ? 'bg-emerald-50 border-emerald-200/60 text-emerald-800'
+                            : 'bg-stone-100 border-stone-200 text-stone-400'
+                        }`}
+                      >
+                        <Wallet className="w-4 h-4 stroke-[2.2]" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-bold text-stone-900 block">
+                          Visualização de Recebimentos por Formas de Pagamento
+                        </span>
+                        <span className="text-[11px] text-stone-500 block mt-0.5 leading-relaxed">
+                          Exibe no Dashboard as entradas realizadas no período, discriminadas por forma de pagamento e com suporte à conferência de caixa.
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={rules.financeiro?.exibirRecebimentos !== false}
+                      onClick={() => {
+                        if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+                          navigator.vibrate?.(6);
+                        }
+                        setRules((prev) => ({
+                          ...prev,
+                          financeiro: {
+                            ...prev.financeiro,
+                            exibirRecebimentos: prev.financeiro?.exibirRecebimentos === false ? true : false,
+                          },
+                        }));
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none min-h-[44px] min-w-[44px] items-center p-0.5 ${
+                        rules.financeiro?.exibirRecebimentos !== false ? 'bg-emerald-700' : 'bg-stone-300'
+                      }`}
+                      aria-label="Ativar ou desativar visualização de recebimentos por formas de pagamento"
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                          rules.financeiro?.exibirRecebimentos !== false ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {rules.financeiro?.exibirRecebimentos === false && (
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/60 flex items-center gap-2.5 text-[11px] text-amber-900 leading-snug">
+                      <Info className="w-4 h-4 shrink-0 text-amber-700" />
+                      <span>
+                        <strong>Visualização desabilitada:</strong> O breakdown de recebimentos e a conferência de caixa ficarão totalmente ocultos no Dashboard para todos os usuários desta empresa.
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {rules.financeiro?.exibirRecebimentos !== false && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <CreditCard className="w-4 h-4 text-emerald-800" />
+                          <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
+                            Formas de Pagamento Selecionadas (FFORMAPAG)
+                          </label>
+                        </div>
+                        <p className="text-[11px] text-stone-500 mt-0.5">
+                          Selecione quais formas de pagamento do ERP (tabela FFORMAPAG) serão discriminadas no card de entradas do Dashboard:
+                        </p>
+                      </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleLoadErpFormas}
+                      disabled={isLoadingFormas}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100 transition-all active:scale-95 min-h-[44px]"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingFormas ? 'animate-spin' : ''}`} />
+                      <span>{isLoadingFormas ? 'Carregando...' : 'Recarregar do ERP'}</span>
+                    </button>
+                    {erpFormas.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleSelectAllFormas}
+                          className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-stone-100 text-stone-700 hover:bg-stone-200 transition-all active:scale-95 min-h-[44px]"
+                        >
+                          Todas
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearAllFormas}
+                          className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-stone-100 text-stone-700 hover:bg-stone-200 transition-all active:scale-95 min-h-[44px]"
+                        >
+                          Limpar
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {formasError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                    {formasError}
+                  </div>
+                )}
+
+                {/* Campo de Busca Rápida de Formas */}
+                {erpFormas.length > 0 && (
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchForma}
+                      onChange={(e) => setSearchForma(e.target.value)}
+                      placeholder="Buscar por nome ou código da forma..."
+                      className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-stone-200 bg-white text-xs focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 outline-none min-h-[44px]"
+                    />
+                    {searchForma && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchForma('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-stone-400 hover:text-stone-600 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center"
+                        aria-label="Limpar busca"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Grade de Formas de Pagamento do ERP */}
+                {erpFormas.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-[320px] overflow-y-auto pr-1">
+                    {erpFormas
+                      .filter((f) => {
+                        if (!searchForma) return true;
+                        const q = searchForma.toLowerCase();
+                        return f.descricao.toLowerCase().includes(q) || f.codforma.toLowerCase().includes(q);
+                      })
+                      .map((f) => {
+                        const isChecked = (rules.financeiro?.formasPagamentoSelecionadas || []).includes(f.codforma);
+                        return (
+                          <label
+                            key={f.codforma}
+                            className={`flex items-center space-x-2.5 p-3 rounded-xl border text-xs cursor-pointer min-h-[44px] transition-all active:scale-[0.98] ${
+                              isChecked
+                                ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950 font-semibold shadow-2xs'
+                                : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleFormaPagamento(f.codforma)}
+                              className="rounded text-emerald-700 focus:ring-emerald-600 shrink-0"
+                            />
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-600 border border-stone-200 shrink-0">
+                                {f.codforma}
+                              </span>
+                              <span className="truncate">{f.descricao}</span>
+                            </div>
+                          </label>
+                        );
+                      })}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl border border-dashed border-stone-200 bg-stone-50/50 text-center">
+                    <p className="text-xs text-stone-500">
+                      {isLoadingFormas
+                        ? 'Consultando formas de pagamento do Firebird...'
+                        : 'Nenhuma forma carregada ainda. Clique em "Recarregar do ERP" com o servidor conectado.'}
+                    </p>
+                  </div>
+                )}
+
+                {/* Opção para Agrupar Formas Não Marcadas */}
+                <div className="pt-2">
+                  <label className="flex items-start space-x-3 p-3.5 rounded-xl bg-stone-50 border border-stone-200 cursor-pointer min-h-[48px]">
+                    <input
+                      type="checkbox"
+                      checked={rules.financeiro?.agruparOutrasFormas !== false}
+                      onChange={(e) =>
+                        setRules((prev) => ({
+                          ...prev,
+                          financeiro: { ...prev.financeiro, agruparOutrasFormas: e.target.checked },
+                        }))
+                      }
+                      className="mt-0.5 rounded text-emerald-700 focus:ring-emerald-600"
+                    />
+                    <div>
+                      <span className="text-xs font-bold text-stone-900 block">
+                        Agrupar formas não marcadas como "Outras Formas"
+                      </span>
+                      <span className="text-[11px] text-stone-500 block mt-0.5 leading-relaxed">
+                        Garante que 100% dos valores baixados no período apareçam no totalizador, agrupando baixas em formas secundárias ou não selecionadas em uma linha única.
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
           {/* ============================================================== */}
           {/* ABA 3: PERMISSÕES POR CARGO                                    */}

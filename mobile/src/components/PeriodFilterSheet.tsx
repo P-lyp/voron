@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Calendar, Check, Clock, ChevronRight } from 'lucide-react';
 import { DashboardPeriod } from '@ai-db/shared';
 import { toISODate } from '../utils/dateUtils.js';
+import { useSwipeDownToClose } from '../utils/useSwipeDownToClose.js';
 
 interface PeriodFilterSheetProps {
   isOpen: boolean;
@@ -44,6 +45,12 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
   const [endDate, setEndDate] = useState(customEndDate);
   const [dateError, setDateError] = useState<string | null>(null);
 
+  const triggerHaptic = () => {
+    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.(6);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       const todayStr = toISODate(new Date());
@@ -58,18 +65,38 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
     }
   }, [isOpen, currentPeriod, customStartDate, customEndDate]);
 
-  if (!isOpen) return null;
-
-  const triggerHaptic = () => {
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate?.(6);
+  // Trava a rolagem do body quando o sheet estiver aberto
+  useEffect(() => {
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
     }
-  };
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isOpen]);
+
+  const { sheetRef, backdropRef, closeWithAnimation, dragHandleProps, sheetStyle } = useSwipeDownToClose({ onClose });
+
+  // Fecha o sheet com a tecla Escape suavemente
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeWithAnimation();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, closeWithAnimation]);
+
+  if (!isOpen) return null;
 
   const handleSelectPreset = (periodId: DashboardPeriod) => {
     triggerHaptic();
     onSelectPeriod(periodId);
-    onClose();
+    closeWithAnimation();
   };
 
   const handleApplyCustom = (e: React.FormEvent) => {
@@ -85,37 +112,47 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
     setDateError(null);
     triggerHaptic();
     onSelectPeriod('custom', startDate, endDate);
-    onClose();
+    closeWithAnimation();
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-stone-900/50 backdrop-blur-xs animate-fade-in"
-      onClick={onClose}
+      ref={backdropRef}
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-stone-900/60 backdrop-blur-xs animate-drawer-backdrop"
+      onClick={closeWithAnimation}
       role="dialog"
       aria-modal="true"
       aria-labelledby="period-sheet-title"
     >
       <div
-        className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-stone-200/80 shadow-2xl flex flex-col max-h-[85vh] animate-slide-up overflow-hidden"
+        ref={sheetRef}
+        style={sheetStyle}
+        className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-stone-200/80 shadow-2xl flex flex-col max-h-[85vh] animate-drawer-bottom overflow-hidden touch-pan-y pb-safe"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Drag Handle (Mobile Indicator) */}
-        <div className="pt-3 pb-1 flex justify-center sm:hidden">
-          <div className="w-10 h-1 rounded-full bg-stone-300/80" />
+        {/* Drag Handle (Puxador Ergonômico com suporte a Arraste para Baixo) */}
+        <div
+          {...dragHandleProps}
+          className="pt-3 pb-2 min-h-[44px] flex items-center justify-center sm:hidden shrink-0 select-none cursor-grab active:cursor-grabbing touch-none"
+          title="Arraste para baixo para fechar"
+        >
+          <div className="w-12 h-1.5 rounded-full bg-stone-300/90 active:bg-stone-400 transition-colors pointer-events-none" />
         </div>
 
-        {/* Header do Sheet */}
-        <div className="px-5 pt-2 pb-3.5 flex items-center justify-between border-b border-stone-100">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center border border-emerald-600/10">
-              <Calendar className="w-4 h-4 stroke-[2.2]" />
+        {/* Header do Sheet com Frosted Glass e Arraste */}
+        <div
+          {...dragHandleProps}
+          className="px-5 pt-1.5 pb-3.5 flex items-center justify-between border-b border-stone-100 bg-white/95 backdrop-blur-md shrink-0 cursor-grab active:cursor-grabbing select-none touch-none"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 pr-2 pointer-events-none">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-800 flex items-center justify-center border border-emerald-600/10 shrink-0">
+              <Calendar className="w-5 h-5 stroke-[2]" />
             </div>
-            <div>
-              <h2 id="period-sheet-title" className="text-base font-bold text-stone-900 leading-tight">
+            <div className="min-w-0">
+              <h2 id="period-sheet-title" className="text-[17px] font-bold text-stone-900 leading-tight truncate">
                 Filtrar Período
               </h2>
-              <p className="text-[11px] text-stone-500 font-medium">
+              <p className="text-[11px] text-stone-500 font-medium truncate mt-0.5">
                 Selecione o intervalo de dados para a Visão Geral
               </p>
             </div>
@@ -123,19 +160,16 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              triggerHaptic();
-              onClose();
-            }}
-            className="w-11 h-11 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-100 active:scale-95 transition-all cursor-pointer"
+            onClick={closeWithAnimation}
+            className="w-11 h-11 rounded-full flex items-center justify-center text-stone-400 hover:text-stone-700 hover:bg-stone-100 active:scale-95 transition-all cursor-pointer shrink-0 z-10"
             aria-label="Fechar modal de período"
           >
             <X className="w-5 h-5 stroke-[2]" />
           </button>
         </div>
 
-        {/* Abas de Navegação (Presets vs Personalizado) */}
-        <div className="px-5 pt-3 pb-2">
+        {/* Abas de Navegação Segmentadas (Presets vs Personalizado) */}
+        <div className="px-5 pt-3 pb-2 shrink-0">
           <div className="flex p-1 bg-stone-100/90 rounded-xl border border-stone-200/60">
             <button
               type="button"
@@ -171,7 +205,7 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
           </div>
         </div>
 
-        {/* Conteúdo com rolagem */}
+        {/* Conteúdo com rolagem fluida */}
         <div className="flex-1 overflow-y-auto px-5 py-2 space-y-2 no-scrollbar">
           {activeTab === 'presets' ? (
             <div className="space-y-1.5 pb-4">
@@ -224,7 +258,7 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
             </div>
           ) : (
             <form onSubmit={handleApplyCustom} className="space-y-4 py-2 pb-6">
-              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70 space-y-3">
+              <div className="space-y-3.5">
                 <div className="space-y-1">
                   <label htmlFor="custom-start-date" className="block text-[11px] font-bold uppercase tracking-wider text-stone-600">
                     Data Inicial (De)
@@ -237,7 +271,7 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
                       setStartDate(e.target.value);
                       setDateError(null);
                     }}
-                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-stone-50/80 hover:bg-stone-50 focus:bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 transition-all"
                     required
                   />
                 </div>
@@ -254,7 +288,7 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
                       setEndDate(e.target.value);
                       setDateError(null);
                     }}
-                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700"
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-stone-50/80 hover:bg-stone-50 focus:bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 transition-all"
                     required
                   />
                 </div>

@@ -4,12 +4,12 @@
 ; ==============================================================================
 
 #define MyAppName "Voron - Agente Local"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Voron Sistemas"
 #define MyAppURL "https://voron.com.br"
-#define MyAppExeName "ConfigVoron.exe"
-#define MyTrayExeName "VoronTray.exe"
-#define MyServiceExeName "AI-DB-Agent-Service.exe"
+#define MyAppExeName "VoronTray.exe"
+#define MyServiceExeName "Voron-Agent-Service.exe"
+#define MyServiceXmlName "Voron-Agent-Service.xml"
 
 [Setup]
 ; Identificador exclusivo da aplicacao (Nao altere em atualizacoes futuras)
@@ -42,7 +42,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
 
 ; Informacoes de desinstalacao e icones
-SetupIconFile=assets\config_voron.ico
+SetupIconFile=assets\voron_tray.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 
@@ -58,11 +58,10 @@ Name: "autostart"; Description: "Iniciar monitor da bandeja automaticamente com 
 Name: "{app}\logs"; Permissions: users-modify
 
 [Files]
-; 1. Executaveis e Configuradores Principais
+; 1. Executavel Unificado do Painel e Servico
 Source: "{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyTrayExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyServiceExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "AI-DB-Agent-Service.xml"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#MyServiceXmlName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "winsw.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 ; 2. Scripts Utilitarios de Seguranca
@@ -72,10 +71,10 @@ Source: "desinstalar-servico.bat"; DestDir: "{app}"; Flags: ignoreversion
 ; 3. Codigo Compilado do Agente (Node.js)
 Source: "dist\*"; DestDir: "{app}\dist"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; 4. Arquivo de Configuracao (.env)
-; IMPORTANTE: Se o cliente ja tiver um .env configurado, NUNCA sobrescreve (onlyifdoesntexist)
-Source: ".env.example"; DestDir: "{app}"; DestName: ".env"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: ".env.example"; DestDir: "{app}"; Flags: ignoreversion
+; 4. Arquivo de Configuracao Estruturado (voron.config.json)
+; IMPORTANTE: Se o cliente ja tiver o arquivo configurado, NUNCA sobrescreve (onlyifdoesntexist)
+Source: "voron.config.example.json"; DestDir: "{app}"; DestName: "voron.config.json"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "voron.config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 
 ; 5. Binario do Node.js Standalone (opcional se fornecido na pasta)
 Source: "node.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
@@ -85,33 +84,35 @@ Source: "assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 ; Atalhos no Menu Iniciar
-Name: "{group}\{#MyAppName} - Configurador"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
-Name: "{group}\{#MyAppName} - Monitor de Bandeja"; Filename: "{app}\{#MyTrayExeName}"; IconFilename: "{app}\{#MyTrayExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--show"; IconFilename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 ; Atalho Opcional na Area de Trabalho
-Name: "{autodesktop}\Configurar Agente Voron"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--show"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-; Registra a bandeja para inicializar com o Windows para qualquer usuario da maquina (HKLM)
-Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "VoronAgentTray"; ValueData: """{app}\{#MyTrayExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
+; Registra a bandeja para inicializar com o Windows silenciosamente (apenas na bandeja)
+Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "VoronAgentTray"; ValueData: """{app}\{#MyAppExeName}"" --tray"; Tasks: autostart; Flags: uninsdeletevalue
+
+[InstallDelete]
+; Remove arquivos legados da fase de desenvolvimento ao atualizar
+Type: files; Name: "{app}\AI-DB-Agent-Service.exe"
+Type: files; Name: "{app}\AI-DB-Agent-Service.xml"
 
 [Run]
-; 1. Registra e inicia o servico do Windows silenciosamente
+; 1. Remove servico legado (se existir) e registra/inicia o servico atual do Windows silenciosamente
+Filename: "cmd.exe"; Parameters: "/c sc.exe stop AIDBAgentService >nul 2>&1 & sc.exe delete AIDBAgentService >nul 2>&1"; StatusMsg: "Limpando servico legado..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "install"; StatusMsg: "Registrando Servico do Windows..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "start"; StatusMsg: "Iniciando Servico do Agente..."; Flags: runhidden waituntilterminated
 
-; 2. Abre a bandeja do agente em segundo plano
-Filename: "{app}\{#MyTrayExeName}"; Flags: nowait
-
-; 3. Opcao final para o tecnico ja abrir a tela de configuracao do banco Firebird
-Filename: "{app}\{#MyAppExeName}"; Description: "Abrir o Configurador agora para apontar o banco Firebird"; Flags: postinstall skipifsilent nowait
+; 2. Abre a bandeja e painel unificado do agente
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--show"; Description: "Abrir o Painel do Voron agora"; Flags: postinstall nowait
 
 [UninstallRun]
 ; Procedimentos limpos executados automaticamente ao desinstalar pelo Windows
-Filename: "taskkill.exe"; Parameters: "/F /IM {#MyTrayExeName}"; Flags: runhidden; RunOnceId: "KillTray"
+Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillTray"
 Filename: "taskkill.exe"; Parameters: "/F /IM AgentTray.exe"; Flags: runhidden; RunOnceId: "KillLegacyTray"
-Filename: "taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillConfig"
+Filename: "taskkill.exe"; Parameters: "/F /IM ConfigVoron.exe"; Flags: runhidden; RunOnceId: "KillLegacyConfigVoron"
 Filename: "taskkill.exe"; Parameters: "/F /IM ConfigAgente.exe"; Flags: runhidden; RunOnceId: "KillLegacyConfig"
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopService"
 Filename: "{app}\{#MyServiceExeName}"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallService"

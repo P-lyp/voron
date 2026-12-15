@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # Voron ERP Agent - Worker Desacoplado de Atualização (Atomic Swap & Rollback)
 # ==============================================================================
 
@@ -35,7 +35,7 @@ Log-Update "[1/6] Aguardando 3 segundos para liberacao de sockets e arquivos..."
 Start-Sleep -Seconds 3
 
 # 2. Identificação e parada do Serviço do Windows
-$serviceNames = @("VoronAgentService", "AIDBAgentService")
+$serviceNames = @("VoronAgentService", "Voron-Agent-Service", "AIDBAgentService")
 $activeService = $null
 
 foreach ($sName in $serviceNames) {

@@ -26,6 +26,7 @@ import {
   subscribeToPushNotifications,
 } from '../utils/pushNotifications.js';
 import { supabase } from '../services/supabase.js';
+import { useSwipeRightToClose } from '../utils/useSwipeDownToClose.js';
 
 interface NotificationsDrawerProps {
   isOpen: boolean;
@@ -120,7 +121,40 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     };
   }, [isOpen, companyId]);
 
+  const triggerHaptic = () => {
+    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate?.(6);
+    }
+  };
+
+  const { drawerRef, backdropRef, closeWithAnimation, dragProps, drawerStyle } = useSwipeRightToClose({ onClose });
+
+  // Trava a rolagem da página de fundo quando o drawer estiver aberto
+  useEffect(() => {
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isOpen]);
+
+  // Fecha o drawer com a tecla Escape suavemente
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeWithAnimation();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, closeWithAnimation]);
+
   const handleMarkAsRead = async (id: string) => {
+    triggerHaptic();
     await markNotificationAsRead(id);
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, lida: true } : n))
@@ -130,6 +164,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   };
 
   const handleMarkAllRead = async () => {
+    triggerHaptic();
     await markAllNotificationsAsRead();
     setNotifications((prev) => prev.map((n) => ({ ...n, lida: true })));
     onUnreadCountChange?.(0);
@@ -281,26 +316,41 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden flex justify-end">
+    <div
+      className="fixed inset-0 z-[60] overflow-hidden flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="notifications-drawer-title"
+    >
       {/* Backdrop Translúcido com Desfoque (Apple HIG) */}
       <div
-        onClick={onClose}
-        className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs transition-opacity duration-300"
+        ref={backdropRef}
+        onClick={closeWithAnimation}
+        className="fixed inset-0 bg-stone-900/40 backdrop-blur-xs animate-drawer-backdrop transition-opacity cursor-pointer"
+        aria-hidden="true"
       />
 
       {/* Conteúdo do Drawer */}
-      <div className="relative w-full max-w-md bg-[#fafaf6] h-full shadow-2xl flex flex-col z-10 animate-in slide-in-from-right duration-300">
-        {/* Cabeçalho do Drawer com Frosted Glass */}
-        <div className="px-5 py-4 border-b border-stone-200/80 bg-white/80 backdrop-blur-xl flex items-center justify-between min-h-[64px]">
-          <div className="flex items-center space-x-2.5">
+      <div
+        ref={drawerRef}
+        style={drawerStyle}
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-md bg-[#fafaf6] h-full shadow-2xl flex flex-col z-10 animate-drawer-right touch-pan-x pt-safe pb-safe"
+      >
+        {/* Cabeçalho do Drawer com Frosted Glass e Arraste para a Direita */}
+        <div
+          {...dragProps}
+          className="px-5 py-4 border-b border-stone-200/80 bg-white/85 backdrop-blur-xl flex items-center justify-between min-h-[64px] shrink-0 cursor-grab active:cursor-grabbing select-none touch-none"
+        >
+          <div className="flex items-center space-x-2.5 pointer-events-none">
             <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
-              <Bell className="w-5 h-5" />
+              <Bell className="w-5 h-5 stroke-[2]" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-stone-900 leading-tight">
+              <h2 id="notifications-drawer-title" className="text-base font-bold text-stone-900 leading-tight">
                 Notificações
               </h2>
-              <span className="text-[11px] text-stone-500">
+              <span className="text-[11px] text-stone-500 font-medium">
                 {unreadCount > 0 ? `${unreadCount} não lida(s)` : 'Tudo em dia'}
               </span>
             </div>
@@ -321,11 +371,11 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeWithAnimation}
               aria-label="Fechar painel"
-              className="w-11 h-11 flex items-center justify-center rounded-xl text-stone-500 hover:text-stone-800 hover:bg-stone-100 active:scale-95 transition-all cursor-pointer"
+              className="w-11 h-11 flex items-center justify-center rounded-xl text-stone-500 hover:text-stone-800 hover:bg-stone-100 active:scale-95 transition-all cursor-pointer z-10"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5 stroke-[2]" />
             </button>
           </div>
         </div>
@@ -434,7 +484,10 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
           <div className="bg-stone-200/60 p-1 rounded-xl flex items-center">
             <button
               type="button"
-              onClick={() => setFilterMode('todas')}
+              onClick={() => {
+                triggerHaptic();
+                setFilterMode('todas');
+              }}
               className={`flex-1 min-h-[44px] py-2 text-xs font-semibold rounded-lg transition-all duration-200 cursor-pointer active:scale-[0.98] flex items-center justify-center gap-1.5 ${
                 filterMode === 'todas'
                   ? 'bg-white text-stone-900 shadow-xs'
@@ -448,7 +501,10 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setFilterMode('nao_lidas')}
+              onClick={() => {
+                triggerHaptic();
+                setFilterMode('nao_lidas');
+              }}
               className={`flex-1 min-h-[44px] py-2 text-xs font-semibold rounded-lg transition-all duration-200 cursor-pointer active:scale-[0.98] flex items-center justify-center gap-1.5 ${
                 filterMode === 'nao_lidas'
                   ? 'bg-white text-stone-900 shadow-xs'

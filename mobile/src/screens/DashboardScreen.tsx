@@ -38,8 +38,8 @@ interface DashboardScreenProps {
   customStartDate?: string;
   customEndDate?: string;
   onPeriodChange: (p: DashboardPeriod, customStart?: string, customEnd?: string) => void;
-  onNavigateToCopilot: () => void;
   userRole?: UserRole;
+  companyId?: string;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
@@ -51,11 +51,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   customStartDate,
   customEndDate,
   onPeriodChange,
-  onNavigateToCopilot,
   userRole = 'diretor',
+  companyId,
 }) => {
   const [isPeriodSheetOpen, setIsPeriodSheetOpen] = useState(false);
   const [detailSheetType, setDetailSheetType] = useState<DashboardDetailType | null>(null);
+  const [detailSheetCodForma, setDetailSheetCodForma] = useState<string | undefined>(undefined);
 
   // Configuração modular e ordenada dos cards por empresa (Hoisted Hooks para cumprir rigorosamente as Rules of Hooks)
   const cardsConfig = data?.cardsConfig || DEFAULT_DASHBOARD_CARDS;
@@ -294,8 +295,19 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   period={period}
                   isPrivacyMode={isPrivacyMode}
                   isPeriodLoading={isPeriodLoading}
-                  onOpenReceber={() => setDetailSheetType('receber')}
-                  onOpenPagar={() => setDetailSheetType('pagar')}
+                  paymentBreakdown={data?.paymentBreakdown}
+                  onOpenReceber={() => {
+                    setDetailSheetCodForma(undefined);
+                    setDetailSheetType('receber');
+                  }}
+                  onOpenPagar={() => {
+                    setDetailSheetCodForma(undefined);
+                    setDetailSheetType('pagar');
+                  }}
+                  onOpenRecebimentosForma={(codForma) => {
+                    setDetailSheetCodForma(codForma);
+                    setDetailSheetType('recebimentos_formas');
+                  }}
                 />
               );
             case 'produtos':
@@ -308,7 +320,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   periodLabel={periodLabel}
                   isPrivacyMode={isPrivacyMode}
                   isPeriodLoading={isPeriodLoading}
-                  onNavigateToCopilot={onNavigateToCopilot}
                   onPeriodChange={onPeriodChange}
                 />
               );
@@ -330,18 +341,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </div>
       )}
 
-      {/* 3. Quiet Micro Delight: Layout Displacement Morph no Footer */}
-      <ViewTransition>
-        <footer className="pt-2 text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50/60 border border-emerald-900/10 text-emerald-900 shadow-2xs">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-            <p className="text-[11px] font-medium text-[#2d4d3e]">
-              Operação rodando com estabilidade e margem saudável.
-            </p>
-          </div>
-        </footer>
-      </ViewTransition>
-
       {/* Modal / Bottom Sheet de Período Completo e Personalizado */}
       <PeriodFilterSheet
         isOpen={isPeriodSheetOpen}
@@ -360,13 +359,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       {detailSheetType && (
         <DashboardDetailSheet
           isOpen={Boolean(detailSheetType)}
-          onClose={() => setDetailSheetType(null)}
+          onClose={() => {
+            setDetailSheetType(null);
+            setDetailSheetCodForma(undefined);
+          }}
           initialType={detailSheetType}
+          initialCodForma={detailSheetCodForma}
           period={period}
           customStartDate={customStartDate}
           customEndDate={customEndDate}
           periodLabel={periodLabel}
           isPrivacyMode={isPrivacyMode}
+          companyId={companyId}
         />
       )}
     </div>

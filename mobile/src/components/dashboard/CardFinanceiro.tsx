@@ -1,6 +1,17 @@
 import React from 'react';
-import { ArrowDownLeft, ArrowUpRight, ChevronRight } from 'lucide-react';
-import { DashboardPeriod } from '@ai-db/shared';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ChevronRight,
+  CreditCard,
+  QrCode,
+  Banknote,
+  Receipt,
+  Coins,
+  FileText,
+  Wallet,
+} from 'lucide-react';
+import { DashboardPeriod, DashboardPaymentBreakdownDTO } from '@ai-db/shared';
 import { formatCurrency } from '../../utils/formatters.js';
 
 export interface CardFinanceiroProps {
@@ -11,6 +22,8 @@ export interface CardFinanceiroProps {
   isPeriodLoading?: boolean;
   onOpenReceber?: () => void;
   onOpenPagar?: () => void;
+  paymentBreakdown?: DashboardPaymentBreakdownDTO;
+  onOpenRecebimentosForma?: (codForma?: string) => void;
 }
 
 export const CardFinanceiro: React.FC<CardFinanceiroProps> = ({
@@ -21,10 +34,32 @@ export const CardFinanceiro: React.FC<CardFinanceiroProps> = ({
   isPeriodLoading = false,
   onOpenReceber,
   onOpenPagar,
+  paymentBreakdown,
+  onOpenRecebimentosForma,
 }) => {
   const totalFlow = receivables + payables;
   const receivablePercent = totalFlow > 0 ? Math.round((receivables / totalFlow) * 100) : 0;
   const payablePercent = totalFlow > 0 ? 100 - receivablePercent : 0;
+
+  const getPaymentIcon = (nome: string, cod: string) => {
+    const n = (nome + ' ' + cod).toUpperCase();
+    if (n.includes('PIX')) return QrCode;
+    if (n.includes('DINHEIRO') || n.includes('ESPECIE')) return Banknote;
+    if (n.includes('CARTAO') || n.includes('CREDITO') || n.includes('DEBITO') || n.includes('VISA') || n.includes('MASTER') || n.includes('ELO')) return CreditCard;
+    if (n.includes('CHEQUE')) return FileText;
+    if (n.includes('BOLETO') || n.includes('DUPLICATA')) return Receipt;
+    return Coins;
+  };
+
+  const PALETTE_BAR = [
+    '#059669', // emerald
+    '#0d9488', // teal
+    '#2563eb', // blue
+    '#7c3aed', // violet
+    '#d97706', // amber
+    '#e11d48', // rose
+    '#64748b', // slate
+  ];
 
   const getPeriodDueLabel = (isReceivable: boolean) => {
     switch (period) {
@@ -195,6 +230,123 @@ export const CardFinanceiro: React.FC<CardFinanceiroProps> = ({
           </div>
         </button>
       </div>
+
+      {/* Subseção: Entradas por Forma de Pagamento (Conferência de Caixa) */}
+      {paymentBreakdown && (
+        <div className={`mt-4 pt-4 border-t border-emerald-950/5 transition-opacity duration-150 ${isPeriodLoading ? 'opacity-40' : 'opacity-100'}`}>
+        <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center gap-1.5">
+            <div className="w-5 h-5 rounded-md bg-emerald-100/70 text-emerald-800 flex items-center justify-center shrink-0">
+              <Wallet className="w-3 h-3 stroke-[2.2]" />
+            </div>
+            <span className="text-[11px] uppercase font-bold tracking-wider text-[#40584c]">
+              Entradas Realizadas
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-[12px] font-bold font-mono text-[#09291b]">
+              {formatCurrency(paymentBreakdown?.totalRecebido || 0, isPrivacyMode)}
+            </span>
+            {onOpenRecebimentosForma && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+                    navigator.vibrate?.(6);
+                  }
+                  onOpenRecebimentosForma();
+                }}
+                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-800 hover:text-emerald-950 px-2 py-1 -mr-1 rounded-lg hover:bg-emerald-50 transition-all min-h-[44px] cursor-pointer active:scale-95"
+                aria-label="Abrir conferência de caixa"
+              >
+                <span>Conferir</span>
+                <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Barra Proporcional Segmentada das Formas de Pagamento */}
+        {paymentBreakdown && paymentBreakdown.items.length > 0 && paymentBreakdown.totalRecebido > 0 ? (
+          <>
+            <div className="w-full h-1.5 rounded-full bg-stone-100 overflow-hidden flex mb-3">
+              {paymentBreakdown.items.map((item, idx) => {
+                const color = PALETTE_BAR[idx % PALETTE_BAR.length];
+                if (item.percentual <= 0) return null;
+                return (
+                  <div
+                    key={item.codforma}
+                    className="h-full first:rounded-l-full last:rounded-r-full transition-all duration-500"
+                    style={{
+                      width: `${item.percentual}%`,
+                      backgroundColor: color,
+                      marginLeft: idx > 0 ? '1px' : '0',
+                    }}
+                    title={`${item.nomeForma}: ${item.percentual}%`}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Grade Enxuta de Formas de Pagamento (Apple HIG / M3) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {paymentBreakdown.items.map((item, idx) => {
+                const IconComponent = getPaymentIcon(item.nomeForma, item.codforma);
+                const dotColor = PALETTE_BAR[idx % PALETTE_BAR.length];
+
+                return (
+                  <button
+                    key={item.codforma}
+                    type="button"
+                    onClick={() => {
+                      if (onOpenRecebimentosForma) {
+                        if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+                          navigator.vibrate?.(6);
+                        }
+                        onOpenRecebimentosForma(item.codforma);
+                      }
+                    }}
+                    className={`flex items-center justify-between p-2.5 rounded-xl border border-emerald-950/5 bg-stone-50/50 hover:bg-emerald-50/40 transition-all text-left min-h-[44px] ${
+                      onOpenRecebimentosForma ? 'cursor-pointer active:scale-[0.98]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0 pr-2">
+                      <div
+                        className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border border-emerald-950/5"
+                        style={{ backgroundColor: `${dotColor}18`, color: dotColor }}
+                      >
+                        <IconComponent className="w-3.5 h-3.5 stroke-[2.2]" />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[12px] font-semibold text-stone-800 truncate block">
+                          {item.nomeForma}
+                        </span>
+                        <span className="text-[10px] text-stone-500 font-medium block">
+                          {item.quantidade} {item.quantidade === 1 ? 'baixa' : 'baixas'} • {item.percentual}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <span className="text-[13px] font-bold font-mono text-[#09291b] block">
+                        {formatCurrency(item.totalRecebido, isPrivacyMode)}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="p-3 rounded-xl bg-stone-50/60 border border-stone-100 text-center">
+            <span className="text-[11px] text-stone-500 font-medium">
+              Nenhum recebimento baixado registrado neste período.
+            </span>
+          </div>
+        )}
+      </div>
+      )}
     </section>
   );
 };

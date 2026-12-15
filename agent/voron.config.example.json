@@ -1,0 +1,22 @@
+{
+  "$schema": "./voron.config.schema.json",
+  "version": "3.0.0",
+  "gateway": {
+    "url": "wss://voronapi.onrender.com/agent-tunnel",
+    "companyId": "empresa-piloto-001",
+    "agentToken": "token-secreto-agente-001"
+  },
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3050,
+    "path": "D:\\TGA\\Dados\\R3\\TGA.FDB",
+    "user": "SYSDBA",
+    "password": "masterkey",
+    "charset": "WIN1252"
+  },
+  "service": {
+    "autoUpdate": true,
+    "lockPort": 3059,
+    "logLevel": "info"
+  }
+}

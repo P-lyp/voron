@@ -25,13 +25,20 @@ set SCRIPT_DIR=%~dp0
 cd /d "%SCRIPT_DIR%"
 
 echo [1/3] Registrando Servico no Windows...
-AI-DB-Agent-Service.exe install
+sc.exe query AIDBAgentService >nul 2>&1
+if %errorLevel% equ 0 (
+    echo [INFO] Removendo servico legado AIDBAgentService...
+    sc.exe stop AIDBAgentService >nul 2>&1
+    timeout /t 2 /nobreak >nul
+    sc.exe delete AIDBAgentService >nul 2>&1
+)
+Voron-Agent-Service.exe install
 if %errorLevel% neq 0 (
     echo [AVISO] Falha ao registrar servico ou ele ja esta registrado.
 )
 
 echo [2/3] Iniciando Servico em segundo plano...
-AI-DB-Agent-Service.exe start
+Voron-Agent-Service.exe start
 
 echo [3/3] Configurando inicializacao automatica da Bandeja (VoronTray)...
 set TRAY_EXE=VoronTray.exe
