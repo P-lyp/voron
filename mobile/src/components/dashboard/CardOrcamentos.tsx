@@ -42,6 +42,16 @@ export const CardOrcamentos: React.FC<CardOrcamentosProps> = ({
   return (
     <section
       onClick={handleClick}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleClick();
+              }
+            }
+          : undefined
+      }
       className={`w-full bg-gradient-to-b from-[#ffffff] to-[#fbfaf8] border border-amber-900/10 rounded-2xl p-5 shadow-sm relative overflow-hidden transition-all group ${
         onClick
           ? 'cursor-pointer hover:border-amber-900/25 active:scale-[0.99] select-none'

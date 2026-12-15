@@ -26,42 +26,48 @@ interface PwaInstallGateProps {
 
 export const PwaInstallGate: React.FC<PwaInstallGateProps> = ({ children }) => {
   const [isStandalone, setIsStandalone] = useState<boolean>(() => isStandaloneMode());
-  const [isDev, setIsDev] = useState<boolean>(false);
+  const [isDev] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const hostname = window.location.hostname;
+    const isLocalhost =
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname.endsWith('.local') ||
+      Boolean((import.meta as any)?.env?.DEV);
+
+    const pathname = window.location.pathname;
+    const isExemptRoute =
+      pathname.startsWith('/admin') ||
+      pathname.startsWith('/cadastro') ||
+      pathname.startsWith('/reset-password');
+
+    return isLocalhost || isExemptRoute;
+  });
   const [canInstall, setCanInstall] = useState<boolean>(false);
   const [isInstalling, setIsInstalling] = useState<boolean>(false);
   const [bypassPwa, setBypassPwa] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     // Permite bypass persistido na sessão ou via parâmetro de URL
     const urlParams = new URLSearchParams(window.location.search);
+    let storedBypass = false;
+    try {
+      storedBypass = sessionStorage.getItem('voron_pwa_bypass') === 'true';
+    } catch {
+      // ignora em modo privado
+    }
     return (
       urlParams.get('dev') === 'true' ||
       urlParams.get('bypass_pwa') === 'true' ||
-      sessionStorage.getItem('voron_pwa_bypass') === 'true'
+      storedBypass
     );
   });
 
   const isIos = isIosDevice();
   const isSafari = isIosSafari();
 
-  // Detecção de ambiente de desenvolvimento e rotas isentas
+  // Monitora eventos de instalação PWA apenas quando o gate estiver ativo
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const hostname = window.location.hostname;
-    const isLocalhost = 
-      hostname === 'localhost' || 
-      hostname === '127.0.0.1' || 
-      hostname.endsWith('.local') ||
-      Boolean((import.meta as any)?.env?.DEV);
-
-    const pathname = window.location.pathname;
-    const isExemptRoute = 
-      pathname.startsWith('/admin') || 
-      pathname.startsWith('/cadastro');
-
-    if (isLocalhost || isExemptRoute) {
-      setIsDev(true);
-    }
+    if (typeof window === 'undefined' || isDev || isStandalone || bypassPwa) return;
 
     // Monitora evento de instalação do Android/Chrome
     const unsubscribe = onInstallPromptChange((available) => {
@@ -78,7 +84,7 @@ export const PwaInstallGate: React.FC<PwaInstallGateProps> = ({ children }) => {
       unsubscribe();
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
-  }, []);
+  }, [isDev, isStandalone, bypassPwa]);
 
   // Se estiver no ambiente de dev, em modo PWA instalado ou se tiver bypass autorizado, renderiza o ERP direto
   if (isDev || isStandalone || bypassPwa) {
@@ -98,7 +104,11 @@ export const PwaInstallGate: React.FC<PwaInstallGateProps> = ({ children }) => {
   };
 
   const handleTemporaryWebAccess = () => {
-    sessionStorage.setItem('voron_pwa_bypass', 'true');
+    try {
+      sessionStorage.setItem('voron_pwa_bypass', 'true');
+    } catch {
+      // ignora em modo privado
+    }
     setBypassPwa(true);
   };
 

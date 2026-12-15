@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Copy, Check, MessageCircle, ExternalLink, Share2, Sparkles } from 'lucide-react';
+import { triggerHaptic } from '../utils/haptics.js';
 
 interface ShareCustomerLinkModalProps {
   isOpen: boolean;
@@ -16,6 +17,15 @@ export const ShareCustomerLinkModal: React.FC<ShareCustomerLinkModalProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -27,9 +37,7 @@ export const ShareCustomerLinkModal: React.FC<ShareCustomerLinkModalProps> = ({
     try {
       await navigator.clipboard.writeText(registrationUrl);
       setCopied(true);
-      if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-        navigator.vibrate?.(10);
-      }
+      triggerHaptic(10);
       setTimeout(() => setCopied(false), 2500);
     } catch {
       // Fallback
@@ -37,16 +45,23 @@ export const ShareCustomerLinkModal: React.FC<ShareCustomerLinkModalProps> = ({
   };
 
   const handleWhatsAppShare = () => {
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate?.(10);
-    }
+    triggerHaptic(10);
     const url = `https://wa.me/?text=${encodeURIComponent(defaultMessage)}`;
     window.open(url, '_blank');
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/40 backdrop-blur-xs animate-fade-in">
-      <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 border border-emerald-900/10 shadow-2xl space-y-5 animate-slide-up sm:animate-scale-in">
+    <div
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-link-modal-title"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/40 backdrop-blur-xs animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-6 border border-emerald-900/10 shadow-2xl space-y-5 animate-slide-up sm:animate-scale-in"
+      >
         {/* Header do Modal */}
         <div className="flex items-center justify-between pb-3 border-b border-stone-100">
           <div className="flex items-center gap-2.5">
@@ -54,7 +69,7 @@ export const ShareCustomerLinkModal: React.FC<ShareCustomerLinkModalProps> = ({
               <Share2 className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-stone-900">
+              <h3 id="share-link-modal-title" className="text-sm font-bold text-stone-900">
                 Link de Cadastro de Cliente
               </h3>
               <p className="text-[11px] text-stone-500">{companyName}</p>
@@ -87,7 +102,7 @@ export const ShareCustomerLinkModal: React.FC<ShareCustomerLinkModalProps> = ({
               type="text"
               readOnly
               value={registrationUrl}
-              className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-stone-50 border border-stone-200 text-xs font-mono text-stone-700 outline-hidden select-all"
+              className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-stone-50 border border-stone-200 text-xs font-mono text-stone-700 outline-none select-all"
             />
             <button
               onClick={handleCopy}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import {
   X,
   Search,
@@ -56,6 +56,7 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
   const [flowFilter, setFlowFilter] = useState<CaixaFlowFilter>('TODOS');
   const [selectedCodForma, setSelectedCodForma] = useState<string>(initialCodForma || 'TODAS');
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DashboardDetailsResponseDTO | null>(null);
@@ -159,8 +160,8 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
       list = list.filter((item) => (item.codForma || 'OUTRAS') === selectedCodForma);
     }
 
-    if (searchTerm.trim()) {
-      const q = searchTerm.toLowerCase().trim();
+    if (deferredSearchTerm.trim()) {
+      const q = deferredSearchTerm.toLowerCase().trim();
       list = list.filter((item) => {
         const mDesc = item.nomeCliente.toLowerCase().includes(q);
         const mForma = item.nomeForma ? item.nomeForma.toLowerCase().includes(q) : false;
@@ -170,7 +171,7 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
     }
 
     return list;
-  }, [allMovements, selectedCodForma, searchTerm]);
+  }, [allMovements, selectedCodForma, deferredSearchTerm]);
 
   // Contagens e totais do extrato filtrado
   const summary = useMemo(() => {
@@ -468,7 +469,7 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
               const horaLabel = extractTime(item.dataDigitacao);
 
               return (
-                <div key={item.idLan} className="py-3.5 flex items-start justify-between gap-3">
+                <div key={item.idLan} className="list-item-virtual py-3.5 flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 flex-1 min-w-0">
                     {/* Ícone direcional tonal */}
                     <div

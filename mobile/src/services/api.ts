@@ -25,17 +25,32 @@ import { supabase } from './supabase.js';
 const rawApiUrl = (import.meta as any).env?.VITE_API_URL;
 const API_BASE = rawApiUrl ? `${rawApiUrl.replace(/\/+$/, '')}/api` : '/api';
 
+// Cache leve em memória para evitar chamadas repetidas a getSession() e localStorage em cada request
+let cachedAccessToken: string | null | undefined = undefined;
+let cachedSelectedCompanyId: string | null | undefined = undefined;
+
+export function setCachedAuthToken(token: string | null): void {
+  cachedAccessToken = token;
+}
+
+export function setCachedCompanyId(companyId: string | null): void {
+  cachedSelectedCompanyId = companyId;
+}
+
 /**
  * Utilitário fetch autenticado que injeta automaticamente o token JWT
  * da sessão ativa do Supabase no cabeçalho Authorization: Bearer <token>.
  */
 async function authFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
-  let token: string | undefined;
-  try {
-    const { data: { session } } = await supabase.auth.getSession();
-    token = session?.access_token;
-  } catch (err) {
-    console.warn('[authFetch] Falha ao obter sessão do Supabase:', err);
+  let token: string | undefined = cachedAccessToken ?? undefined;
+  if (cachedAccessToken === undefined) {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      token = session?.access_token;
+      cachedAccessToken = token ?? null;
+    } catch (err) {
+      console.warn('[authFetch] Falha ao obter sessão do Supabase:', err);
+    }
   }
 
   const headers = new Headers(init.headers || {});
@@ -45,7 +60,15 @@ async function authFetch(input: string | URL, init: RequestInit = {}): Promise<R
 
   // Anexa o contexto da empresa selecionada quando disponível no client
   if (typeof window !== 'undefined' && !headers.has('x-company-id')) {
-    const saved = localStorage.getItem('ai_db_selected_company');
+    let saved = cachedSelectedCompanyId;
+    if (saved === undefined) {
+      try {
+        saved = localStorage.getItem('ai_db_selected_company');
+        cachedSelectedCompanyId = saved;
+      } catch {
+        saved = null;
+      }
+    }
     if (saved && saved !== 'null' && saved !== 'undefined') {
       headers.set('x-company-id', saved);
     }
@@ -61,7 +84,8 @@ export async function fetchDashboardOverview(
   companyId: string = 'empresa-piloto-001',
   period: DashboardPeriod = 'dia',
   dataInicio?: string,
-  dataFim?: string
+  dataFim?: string,
+  signal?: AbortSignal
 ): Promise<DashboardOverviewDTO> {
   const params = new URLSearchParams({
     companyId,
@@ -70,7 +94,7 @@ export async function fetchDashboardOverview(
   if (dataInicio) params.set('dataInicio', dataInicio);
   if (dataFim) params.set('dataFim', dataFim);
 
-  const res = await authFetch(`${API_BASE}/dashboard/overview?${params.toString()}`);
+  const res = await authFetch(`${API_BASE}/dashboard/overview?${params.toString()}`, { signal });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     const error: any = new Error(errData.message || 'Falha ao carregar visão do dashboard');
@@ -116,7 +140,8 @@ export async function fetchItems(
   companyId: string = 'empresa-piloto-001',
   busca: string = '',
   filtroEstoque: 'todos' | 'com_estoque' | 'sem_estoque' = 'todos',
-  limite: number = 40
+  limite: number = 40,
+  signal?: AbortSignal
 ): Promise<{ success: boolean; count: number; items: ItemProdutoDTO[]; config?: ItensConfig }> {
   const params = new URLSearchParams({
     companyId,
@@ -124,7 +149,7 @@ export async function fetchItems(
     filtroEstoque,
     limite: String(limite),
   });
-  const res = await authFetch(`${API_BASE}/items?${params.toString()}`);
+  const res = await authFetch(`${API_BASE}/items?${params.toString()}`, { signal });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
     throw new Error(errorData.error || 'Falha ao buscar itens');
@@ -562,14 +587,15 @@ export async function submitPublicCustomerRegistration(
 export async function searchErpCustomers(
   companySlug: string = 'empresa-piloto-001',
   busca: string = '',
-  limite: number = 30
+  limite: number = 30,
+  signal?: AbortSignal
 ): Promise<{ success: boolean; data: CustomerErpDTO[] }> {
   const params = new URLSearchParams({
     companySlug,
     busca,
     limite: String(limite),
   });
-  const res = await authFetch(`${API_BASE}/customers/search?${params.toString()}`);
+  const res = await authFetch(`${API_BASE}/customers/search?${params.toString()}`, { signal });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Falha ao consultar clientes no ERP');

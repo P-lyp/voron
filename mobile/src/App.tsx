@@ -1,23 +1,32 @@
 import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
-import { ViewTransition, startTransition, addTransitionType } from './utils/view-transitions.js';
+import { ViewTransition, startTransition } from './utils/view-transitions.js';
 import { Header, HeaderMode } from './components/Header.js';
 import { BottomNav, TabType } from './components/BottomNav.js';
-import { DashboardScreen } from './screens/DashboardScreen.js';
-import { ExploreScreen } from './screens/ExploreScreen.js';
 import { CopilotScreen } from './screens/CopilotScreen.js';
+import type { ExploreSegment } from './screens/ExploreScreen.js';
+import { DashboardSkeleton } from './components/dashboard/DashboardSkeleton.js';
 import {
   fetchDashboardOverview,
   fetchCustomerRegistrations,
-  fetchNotifications,
   fetchUnreadNotificationCount,
   fetchServerStatus,
+  setCachedCompanyId,
 } from './services/api.js';
 import { DashboardOverviewDTO, DashboardPeriod } from '@ai-db/shared';
 import { useAuth } from './context/useAuth.js';
 import { VoronLogo } from './components/VoronLogo.js';
 import { supabase } from './services/supabase.js';
 
-// Lazy-loaded heavy and route-conditional screens
+// Lazy-loaded heavy and route-conditional screens (bundle-dynamic-imports)
+const DashboardScreen = lazy(() =>
+  import('./screens/DashboardScreen.js').then((m) => ({ default: m.DashboardScreen }))
+);
+const ExploreScreen = lazy(() =>
+  import('./screens/ExploreScreen.js').then((m) => ({ default: m.ExploreScreen }))
+);
+const ResetPasswordScreen = lazy(() =>
+  import('./screens/ResetPasswordScreen.js').then((m) => ({ default: m.ResetPasswordScreen }))
+);
 const CustomerRegistrationScreen = lazy(() =>
   import('./screens/CustomerRegistrationScreen.js').then((m) => ({
     default: m.CustomerRegistrationScreen,
@@ -47,18 +56,55 @@ const CompanySuspendedScreen = lazy(() =>
   }))
 );
 
-const TAB_ORDER: TabType[] = ['copilot', 'dados', 'explorar'];
+function resolveTabFromUrl(urlOrSearch: string): {
+  tab: TabType;
+  exploreSegment: ExploreSegment;
+  openAdmin: boolean;
+} {
+  try {
+    const query = urlOrSearch.includes('?') ? urlOrSearch.slice(urlOrSearch.indexOf('?')) : urlOrSearch;
+    const params = new URLSearchParams(query);
+    const rawTab = (params.get('tab') || '').toLowerCase();
+    if (rawTab === 'admin') {
+      return { tab: 'copilot', exploreSegment: 'itens', openAdmin: true };
+    }
+    if (rawTab === 'dados' || rawTab === 'dashboard') {
+      return { tab: 'dados', exploreSegment: 'itens', openAdmin: false };
+    }
+    if (rawTab === 'clientes') {
+      return { tab: 'explorar', exploreSegment: 'clientes', openAdmin: false };
+    }
+    if (rawTab === 'itens' || rawTab === 'explorar') {
+      return { tab: 'explorar', exploreSegment: 'itens', openAdmin: false };
+    }
+  } catch {
+    // fallback silencioso
+  }
+  return { tab: 'copilot', exploreSegment: 'itens', openAdmin: false };
+}
 
 export const App: React.FC = () => {
   const { user, profile, company, isLoading: authLoading, isAdmin, hasCompany, refreshProfile } =
     useAuth();
 
+  const initialRoute =
+    typeof window !== 'undefined'
+      ? resolveTabFromUrl(window.location.search)
+      : { tab: 'copilot' as TabType, exploreSegment: 'itens' as ExploreSegment, openAdmin: false };
+
   const [isAdminMode, setIsAdminMode] = useState(() => {
-    return typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+    return (
+      typeof window !== 'undefined' &&
+      (window.location.pathname.startsWith('/admin') || initialRoute.openAdmin)
+    );
   });
 
   const [isCustomerRegPath, setIsCustomerRegPath] = useState(() => {
     return typeof window !== 'undefined' && window.location.pathname.startsWith('/cadastro');
+  });
+
+  const [isResetPasswordPath, setIsResetPasswordPath] = useState(() => {
+    return typeof window !== 'undefined' && window.location.pathname.startsWith('/reset-password');
   });
 
   const [isProfileDrawerOpen, setIsProfileDrawerOpen] = useState(false);
@@ -81,8 +127,9 @@ export const App: React.FC = () => {
           .trim() || 'empresa-piloto-001'
       : 'empresa-piloto-001';
 
-  // AI-First: o aplicativo abre diretamente na Voron AI
-  const [activeTab, setActiveTab] = useState<TabType>('copilot');
+  // AI-First: abre na Voron AI, respeitando deep links (?tab=dados|clientes|itens|copilot)
+  const [activeTab, setActiveTab] = useState<TabType>(() => initialRoute.tab);
+  const [exploreSegment, setExploreSegment] = useState<ExploreSegment>(() => initialRoute.exploreSegment);
   const mainScrollRef = useRef<HTMLElement>(null);
   const [dashboardData, setDashboardData] = useState<DashboardOverviewDTO | null>(null);
   const [agentOnlineStatus, setAgentOnlineStatus] = useState<boolean>(false);
@@ -96,8 +143,12 @@ export const App: React.FC = () => {
       const params = new URLSearchParams(window.location.search);
       const fromUrl = params.get('companyId');
       if (fromUrl) return fromUrl;
-      const fromStorage = localStorage.getItem('ai_db_selected_company');
-      if (fromStorage) return fromStorage;
+      try {
+        const fromStorage = localStorage.getItem('ai_db_selected_company');
+        if (fromStorage) return fromStorage;
+      } catch {
+        // ignora em modo privado
+      }
     }
     return 'empresa-piloto-001';
   });
@@ -110,15 +161,24 @@ export const App: React.FC = () => {
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
 
+  const hasDashboardDataRef = useRef(false);
+  const pendingPeriodSwitchRef = useRef(false);
+  const dashboardAbortRef = useRef<AbortController | null>(null);
+
   const effectiveCompanyId =
     !isAdmin && company?.slug ? company.slug : company?.slug || selectedCompanyId;
 
   useEffect(() => {
     if (company?.slug) {
       setSelectedCompanyId(company.slug);
-      localStorage.setItem('ai_db_selected_company', company.slug);
+      setCachedCompanyId(company.slug);
+      try {
+        localStorage.setItem('ai_db_selected_company', company.slug);
+      } catch {
+        // ignora em modo privado
+      }
     }
-  }, [company]);
+  }, [company?.slug]);
 
   // Verificação leve de status do agente (para ProfileDrawer) sem sobrecarregar o banco com queries do dashboard
   useEffect(() => {
@@ -142,17 +202,6 @@ export const App: React.FC = () => {
     };
   }, [user, hasCompany, isAdmin, effectiveCompanyId]);
 
-  useEffect(() => {
-    if (user && (hasCompany || isAdmin)) {
-      fetchNotifications(effectiveCompanyId)
-        .then((items) => {
-          const unread = items.filter((n) => !n.lida).length;
-          setUnreadNotificationsCount(unread);
-        })
-        .catch(() => {});
-    }
-  }, [user, hasCompany, isAdmin, effectiveCompanyId]);
-
   const loadDashboardData = useCallback(
     async (
       isManualRefresh: boolean = false,
@@ -161,22 +210,37 @@ export const App: React.FC = () => {
       targetEnd: string = customEndDate,
       isPeriodSwitch: boolean = false
     ) => {
+      dashboardAbortRef.current?.abort();
+      const controller = new AbortController();
+      dashboardAbortRef.current = controller;
+
       if (isManualRefresh) setIsRefreshing(true);
       else if (isPeriodSwitch) setIsPeriodLoading(true);
-      else if (!dashboardData) setIsLoadingDashboard(true);
+      else if (!hasDashboardDataRef.current) setIsLoadingDashboard(true);
 
       try {
         const data = await fetchDashboardOverview(
           effectiveCompanyId,
           targetPeriod,
           targetPeriod === 'custom' ? targetStart : undefined,
-          targetPeriod === 'custom' ? targetEnd : undefined
+          targetPeriod === 'custom' ? targetEnd : undefined,
+          controller.signal
         );
-        setDashboardData(data);
+        if (controller.signal.aborted) return;
+        const wasInitialLoad = !hasDashboardDataRef.current;
+        hasDashboardDataRef.current = true;
+        if (wasInitialLoad) {
+          startTransition(() => {
+            setDashboardData(data);
+          });
+        } else {
+          setDashboardData(data);
+        }
         setAgentOnlineStatus(Boolean(data.isOnline));
         setIsSuspended(false);
         setSuspensionReason(null);
       } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         if (err.code === 'COMPANY_SUSPENDED') {
           setIsSuspended(true);
           setSuspensionReason(err.message || 'Acesso suspenso. Entre em contato com o suporte.');
@@ -187,12 +251,14 @@ export const App: React.FC = () => {
           console.error('Erro ao buscar dados do painel:', err);
         }
       } finally {
-        setIsLoadingDashboard(false);
-        if (isManualRefresh) setIsRefreshing(false);
-        if (isPeriodSwitch) setIsPeriodLoading(false);
+        if (!controller.signal.aborted) {
+          setIsLoadingDashboard(false);
+          if (isManualRefresh) setIsRefreshing(false);
+          if (isPeriodSwitch) setIsPeriodLoading(false);
+        }
       }
     },
-    [period, customStartDate, customEndDate, effectiveCompanyId, dashboardData]
+    [period, customStartDate, customEndDate, effectiveCompanyId]
   );
 
   // Carrega o Painel sob demanda apenas quando o usuário abre a aba 'dados'
@@ -200,40 +266,35 @@ export const App: React.FC = () => {
     if (!user || (!hasCompany && !isAdmin)) return;
     if (activeTab !== 'dados') return;
 
-    loadDashboardData(false, period, customStartDate, customEndDate);
+    const isSwitch = pendingPeriodSwitchRef.current;
+    pendingPeriodSwitchRef.current = false;
+
+    loadDashboardData(false, period, customStartDate, customEndDate, isSwitch);
     const interval = setInterval(() => {
-      loadDashboardData(false, period, customStartDate, customEndDate);
+      loadDashboardData(false, period, customStartDate, customEndDate, false);
     }, 60000);
 
-    return () => clearInterval(interval);
-  }, [activeTab, user, hasCompany, isAdmin, period, customStartDate, customEndDate, effectiveCompanyId]);
+    return () => {
+      clearInterval(interval);
+      dashboardAbortRef.current?.abort();
+    };
+  }, [activeTab, user, hasCompany, isAdmin, period, customStartDate, customEndDate, effectiveCompanyId, loadDashboardData]);
 
-  const handlePeriodChange = (
-    newPeriod: DashboardPeriod,
-    customStart?: string,
-    customEnd?: string
-  ) => {
-    setPeriod(newPeriod);
-    const start = customStart ?? customStartDate;
-    const end = customEnd ?? customEndDate;
-    if (customStart !== undefined) setCustomStartDate(customStart);
-    if (customEnd !== undefined) setCustomEndDate(customEnd);
-    loadDashboardData(false, newPeriod, start, end, true);
-  };
+  const handlePeriodChange = useCallback(
+    (newPeriod: DashboardPeriod, customStart?: string, customEnd?: string) => {
+      pendingPeriodSwitchRef.current = true;
+      setPeriod(newPeriod);
+      if (customStart !== undefined) setCustomStartDate(customStart);
+      if (customEnd !== undefined) setCustomEndDate(customEnd);
+    },
+    []
+  );
 
-  const handleTabChange = (newTab: TabType) => {
-    if (newTab === activeTab) return;
-    const oldIndex = TAB_ORDER.indexOf(activeTab);
-    const newIndex = TAB_ORDER.indexOf(newTab);
+  const handleTabChange = useCallback((newTab: TabType) => {
     startTransition(() => {
-      if (newIndex > oldIndex) {
-        addTransitionType('nav-forward');
-      } else {
-        addTransitionType('nav-back');
-      }
-      setActiveTab(newTab);
+      setActiveTab((prevTab) => (newTab === prevTab ? prevTab : newTab));
     });
-  };
+  }, []);
 
   // Garante que toda troca de aba sempre comece estritamente no topo (scrollTop = 0)
   useEffect(() => {
@@ -291,6 +352,16 @@ export const App: React.FC = () => {
         fetchUnreadNotificationCount(effectiveCompanyId)
           .then(setUnreadNotificationsCount)
           .catch(console.warn);
+      } else if (event.data?.type === 'NOTIFICATION_CLICKED' && typeof event.data?.url === 'string') {
+        const target = resolveTabFromUrl(event.data.url);
+        if (target.openAdmin) {
+          setIsAdminMode(true);
+        } else {
+          setExploreSegment(target.exploreSegment);
+          startTransition(() => {
+            setActiveTab(target.tab);
+          });
+        }
       }
     };
 
@@ -310,10 +381,42 @@ export const App: React.FC = () => {
     const handlePopState = () => {
       setIsAdminMode(window.location.pathname.startsWith('/admin'));
       setIsCustomerRegPath(window.location.pathname.startsWith('/cadastro'));
+      setIsResetPasswordPath(window.location.pathname.startsWith('/reset-password'));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  // Detecta evento PASSWORD_RECOVERY do Supabase Auth para exibir a tela de redefinição
+  useEffect(() => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsResetPasswordPath(true);
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  if (isResetPasswordPath) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#f7f7f5] flex items-center justify-center">
+            <div className="w-6 h-6 border-2 border-[#0f3928]/30 border-t-[#0f3928] rounded-full animate-spin" />
+          </div>
+        }
+      >
+        <ResetPasswordScreen
+          onComplete={() => {
+            window.history.pushState({}, '', '/');
+            setIsResetPasswordPath(false);
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   if (isCustomerRegPath) {
     return (
@@ -459,16 +562,8 @@ export const App: React.FC = () => {
         >
           <ViewTransition
             key={activeTab}
-            enter={{
-              'nav-forward': 'slide-from-right',
-              'nav-back': 'slide-from-left',
-              default: 'fade-in',
-            }}
-            exit={{
-              'nav-forward': 'slide-to-left',
-              'nav-back': 'slide-to-right',
-              default: 'fade-out',
-            }}
+            enter="fade-in"
+            exit="fade-out"
             default="none"
           >
             <div className={isChatTab ? 'flex-1 min-h-0 h-full flex flex-col' : undefined}>
@@ -486,26 +581,37 @@ export const App: React.FC = () => {
               )}
 
               {activeTab === 'dados' && (
-                <DashboardScreen
-                  data={dashboardData}
-                  isLoading={isLoadingDashboard || !dashboardData}
-                  isPeriodLoading={isPeriodLoading}
-                  isPrivacyMode={isPrivacyMode}
-                  period={period}
-                  customStartDate={customStartDate}
-                  customEndDate={customEndDate}
-                  onPeriodChange={handlePeriodChange}
-                  userRole={profile?.role || 'diretor'}
-                  companyId={effectiveCompanyId}
-                />
+                <Suspense fallback={<DashboardSkeleton />}>
+                  <DashboardScreen
+                    data={dashboardData}
+                    isLoading={isLoadingDashboard || !dashboardData}
+                    isPeriodLoading={isPeriodLoading}
+                    isPrivacyMode={isPrivacyMode}
+                    period={period}
+                    customStartDate={customStartDate}
+                    customEndDate={customEndDate}
+                    onPeriodChange={handlePeriodChange}
+                    userRole={profile?.role || 'diretor'}
+                    companyId={effectiveCompanyId}
+                  />
+                </Suspense>
               )}
 
               {activeTab === 'explorar' && (
-                <ExploreScreen
-                  companyId={effectiveCompanyId}
-                  companyName={resolvedCompanyName}
-                  pendingApprovalsCount={pendingApprovalsCount}
-                />
+                <Suspense
+                  fallback={
+                    <div className="flex items-center justify-center py-16">
+                      <div className="w-5 h-5 border-2 border-[#0f3928]/25 border-t-[#0f3928] rounded-full animate-spin" />
+                    </div>
+                  }
+                >
+                  <ExploreScreen
+                    companyId={effectiveCompanyId}
+                    companyName={resolvedCompanyName}
+                    pendingApprovalsCount={pendingApprovalsCount}
+                    initialSegment={exploreSegment}
+                  />
+                </Suspense>
               )}
             </div>
           </ViewTransition>

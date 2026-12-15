@@ -76,7 +76,7 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
                       {formatCurrency(prod.total, isPrivacyMode)}
                     </span>
                   </div>
-                  <div className="pl-8.5 text-stone-500 text-[11px] flex items-center gap-1.5 ml-8">
+                  <div className="text-stone-500 text-[11px] flex items-center gap-1.5 ml-8">
                     <span>
                       {prod.quantity.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}{' '}
                       {(prod.unit || 'un').toLowerCase()}

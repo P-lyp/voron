@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Bell,
@@ -156,11 +156,11 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const handleMarkAsRead = async (id: string) => {
     triggerHaptic();
     await markNotificationAsRead(id);
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, lida: true } : n))
-    );
-    const unread = notifications.filter((n) => n.id !== id && !n.lida).length;
-    onUnreadCountChange?.(unread);
+    setNotifications((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, lida: true } : n));
+      onUnreadCountChange?.(next.filter((n) => !n.lida).length);
+      return next;
+    });
   };
 
   const handleMarkAllRead = async () => {
@@ -227,15 +227,17 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     }
   };
 
+  const { unreadNotifications, unreadCount } = useMemo(() => {
+    const unread = notifications.filter((n) => !n.lida);
+    return { unreadNotifications: unread, unreadCount: unread.length };
+  }, [notifications]);
+
   if (!isOpen) return null;
 
-  const unreadCount = notifications.filter((n) => !n.lida).length;
   const isPushSupported = isPushNotificationSupported();
 
   const displayedNotifications =
-    filterMode === 'nao_lidas'
-      ? notifications.filter((n) => !n.lida)
-      : notifications;
+    filterMode === 'nao_lidas' ? unreadNotifications : notifications;
 
   const getNotificationIconBadge = (tipo: NotificationType) => {
     switch (tipo) {
@@ -547,7 +549,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
               <div
                 key={item.id}
                 onClick={() => !item.lida && handleMarkAsRead(item.id)}
-                className={`p-4 rounded-2xl border transition-all cursor-pointer active:scale-[0.99] space-y-2 ${getNotificationContainerStyle(
+                className={`list-item-virtual p-4 rounded-2xl border transition-all cursor-pointer active:scale-[0.99] space-y-2 ${getNotificationContainerStyle(
                   item.tipo,
                   item.lida
                 )}`}

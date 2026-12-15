@@ -271,7 +271,7 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
                       setStartDate(e.target.value);
                       setDateError(null);
                     }}
-                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-stone-50/80 hover:bg-stone-50 focus:bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 transition-all"
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-stone-50/80 hover:bg-stone-50 focus:bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 transition-all"
                     required
                   />
                 </div>
@@ -288,7 +288,7 @@ export const PeriodFilterSheet: React.FC<PeriodFilterSheetProps> = ({
                       setEndDate(e.target.value);
                       setDateError(null);
                     }}
-                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-stone-50/80 hover:bg-stone-50 focus:bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 transition-all"
+                    className="w-full min-h-[48px] px-3.5 rounded-xl bg-stone-50/80 hover:bg-stone-50 focus:bg-white border border-stone-300/80 text-sm font-medium text-stone-800 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:border-emerald-700 transition-all"
                     required
                   />
                 </div>

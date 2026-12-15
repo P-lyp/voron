@@ -1,8 +1,14 @@
-import React, { useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '../services/supabase.js';
 import { UserProfileDTO, CompanyDTO } from '@ai-db/shared';
-import { syncUserProfile, fetchUserProfile, claimCompanyWithCode } from '../services/api.js';
+import {
+  syncUserProfile,
+  fetchUserProfile,
+  claimCompanyWithCode,
+  setCachedAuthToken,
+  setCachedCompanyId,
+} from '../services/api.js';
 import { AuthContext } from './useAuth.js';
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -12,16 +18,37 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [company, setCompany] = useState<CompanyDTO | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const loadUserData = useCallback(async (supabaseUser: User) => {
-    try {
-      const email = supabaseUser.email || '';
-      const fullName = (supabaseUser.user_metadata?.full_name as string) || '';
-      const res = await syncUserProfile(supabaseUser.id, email, fullName);
-      setProfile(res.profile);
-      setCompany(res.company);
-    } catch (err) {
-      console.error('Erro ao sincronizar perfil do usuário:', err);
+  // Deduplica chamadas simultâneas ou repetidas de syncUserProfile (getSession + onAuthStateChange / signIn)
+  const inFlightSyncRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
+  const lastSyncedUserIdRef = useRef<string | null>(null);
+
+  const loadUserData = useCallback(async (supabaseUser: User, force: boolean = false) => {
+    if (!force && lastSyncedUserIdRef.current === supabaseUser.id) {
+      return;
     }
+    if (inFlightSyncRef.current?.userId === supabaseUser.id) {
+      return inFlightSyncRef.current.promise;
+    }
+
+    const syncPromise = (async () => {
+      try {
+        const email = supabaseUser.email || '';
+        const fullName = (supabaseUser.user_metadata?.full_name as string) || '';
+        const res = await syncUserProfile(supabaseUser.id, email, fullName);
+        setProfile(res.profile);
+        setCompany(res.company);
+        lastSyncedUserIdRef.current = supabaseUser.id;
+      } catch (err) {
+        console.error('Erro ao sincronizar perfil do usuário:', err);
+      } finally {
+        if (inFlightSyncRef.current?.userId === supabaseUser.id) {
+          inFlightSyncRef.current = null;
+        }
+      }
+    })();
+
+    inFlightSyncRef.current = { userId: supabaseUser.id, promise: syncPromise };
+    return syncPromise;
   }, []);
 
   const refreshProfile = useCallback(async () => {
@@ -44,6 +71,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // 1. Obter sessão inicial
     supabase.auth.getSession()
       .then(({ data: { session } }) => {
+        setCachedAuthToken(session?.access_token ?? null);
         setSession(session);
         setUser(session?.user ?? null);
         if (session?.user) {
@@ -63,13 +91,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
     // 2. Escutar mudanças de estado de autenticação
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+      setCachedAuthToken(newSession?.access_token ?? null);
       setSession(newSession);
       setUser(newSession?.user ?? null);
 
       if (newSession?.user) {
-        await loadUserData(newSession.user);
+        await loadUserData(newSession.user, event === 'USER_UPDATED');
       } else {
+        lastSyncedUserIdRef.current = null;
         setProfile(null);
         setCompany(null);
       }
@@ -83,7 +113,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   }, [loadUserData]);
 
-  const signIn = async (email: string, password: string) => {
+  const signIn = useCallback(async (email: string, password: string) => {
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
         email: email.trim().toLowerCase(),
@@ -91,6 +121,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       if (error) return { error };
+      setCachedAuthToken(data.session?.access_token ?? null);
       if (data.user) {
         await loadUserData(data.user);
       }
@@ -98,9 +129,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err: any) {
       return { error: err };
     }
-  };
+  }, [loadUserData]);
 
-  const signUp = async (email: string, password: string, fullName: string) => {
+  const signUp = useCallback(async (email: string, password: string, fullName: string) => {
     try {
       const cleanEmail = email.trim().toLowerCase();
       const { data, error } = await supabase.auth.signUp({
@@ -114,6 +145,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       if (error) return { error, user: null };
+      setCachedAuthToken(data.session?.access_token ?? null);
       if (data.user) {
         await loadUserData(data.user);
       }
@@ -121,9 +153,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err: any) {
       return { error: err, user: null };
     }
-  };
+  }, [loadUserData]);
 
-  const sendPasswordReset = async (email: string) => {
+  const sendPasswordReset = useCallback(async (email: string) => {
     try {
       const cleanEmail = email.trim().toLowerCase();
       const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
@@ -133,46 +165,70 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err: any) {
       return { error: err };
     }
-  };
+  }, []);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     await supabase.auth.signOut();
+    lastSyncedUserIdRef.current = null;
+    setCachedAuthToken(null);
+    setCachedCompanyId(null);
     setUser(null);
     setSession(null);
     setProfile(null);
     setCompany(null);
-    localStorage.removeItem('ai_db_selected_company');
-  };
+    try {
+      localStorage.removeItem('ai_db_selected_company');
+    } catch {
+      // ignora em modo privado
+    }
+  }, []);
 
-  const claimCompany = async (activationCode: string) => {
+  const claimCompany = useCallback(async (activationCode: string) => {
     if (!user) throw new Error('Usuário não autenticado.');
     const result = await claimCompanyWithCode(user.id, activationCode);
     setCompany(result.company);
     setProfile(result.profile);
     return { success: true, company: result.company };
-  };
+  }, [user]);
 
   const isAdmin = profile?.role === 'admin' || user?.email?.toLowerCase() === 'felipealves13tga@hotmail.com';
   const hasCompany = Boolean(profile?.companyId || company?.id);
 
+  const contextValue = useMemo(
+    () => ({
+      user,
+      session,
+      profile,
+      company,
+      isLoading,
+      isAdmin,
+      hasCompany,
+      signIn,
+      signUp,
+      sendPasswordReset,
+      signOut,
+      claimCompany,
+      refreshProfile,
+    }),
+    [
+      user,
+      session,
+      profile,
+      company,
+      isLoading,
+      isAdmin,
+      hasCompany,
+      signIn,
+      signUp,
+      sendPasswordReset,
+      signOut,
+      claimCompany,
+      refreshProfile,
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        session,
-        profile,
-        company,
-        isLoading,
-        isAdmin,
-        hasCompany,
-        signIn,
-        signUp,
-        sendPasswordReset,
-        signOut,
-        claimCompany,
-        refreshProfile,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

@@ -1,29 +1,37 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { ViewTransition, startTransition } from '../utils/view-transitions.js';
 import { PackageSearch, Users } from 'lucide-react';
 import { ItemsScreen } from './ItemsScreen.js';
-import { CustomersScreen } from './CustomersScreen.js';
+import { triggerHaptic } from '../utils/haptics.js';
 
-type ExploreSegment = 'itens' | 'clientes';
+const CustomersScreen = lazy(() =>
+  import('./CustomersScreen.js').then((m) => ({ default: m.CustomersScreen }))
+);
+
+export type ExploreSegment = 'itens' | 'clientes';
 
 interface ExploreScreenProps {
   companyId: string;
   companyName: string;
   pendingApprovalsCount?: number;
+  initialSegment?: ExploreSegment;
 }
 
 export const ExploreScreen: React.FC<ExploreScreenProps> = ({
   companyId,
   companyName,
   pendingApprovalsCount = 0,
+  initialSegment = 'itens',
 }) => {
-  const [segment, setSegment] = useState<ExploreSegment>('itens');
+  const [segment, setSegment] = useState<ExploreSegment>(initialSegment);
+
+  useEffect(() => {
+    setSegment(initialSegment);
+  }, [initialSegment]);
 
   const handleSegmentChange = (next: ExploreSegment) => {
     if (next === segment) return;
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate?.(6);
-    }
+    triggerHaptic(6);
     startTransition(() => {
       setSegment(next);
     });
@@ -47,7 +55,7 @@ export const ExploreScreen: React.FC<ExploreScreenProps> = ({
           }`}
         >
           {segment === 'itens' && (
-            <ViewTransition name="explore-segment-pill" share="tab-underline">
+            <ViewTransition name="explore-segment-pill" share="tab-underline" default="none">
               <span className="absolute inset-0 rounded-xl bg-white pointer-events-none" />
             </ViewTransition>
           )}
@@ -65,7 +73,7 @@ export const ExploreScreen: React.FC<ExploreScreenProps> = ({
           }`}
         >
           {segment === 'clientes' && (
-            <ViewTransition name="explore-segment-pill" share="tab-underline">
+            <ViewTransition name="explore-segment-pill" share="tab-underline" default="none">
               <span className="absolute inset-0 rounded-xl bg-white pointer-events-none" />
             </ViewTransition>
           )}
@@ -79,14 +87,24 @@ export const ExploreScreen: React.FC<ExploreScreenProps> = ({
         </button>
       </div>
 
-      {/* Conteúdo do segmento selecionado */}
-      <div>
-        {segment === 'itens' ? (
-          <ItemsScreen companyId={companyId} />
-        ) : (
-          <CustomersScreen companySlug={companyId} companyName={companyName} />
-        )}
-      </div>
+      {/* Conteúdo do segmento selecionado com transição lateral suave */}
+      <ViewTransition key={segment} enter="fade-in" exit="fade-out" default="none">
+        <div>
+          {segment === 'itens' ? (
+            <ItemsScreen companyId={companyId} />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-12 text-stone-400">
+                  <div className="w-5 h-5 border-2 border-[#0f3928]/25 border-t-[#0f3928] rounded-full animate-spin" />
+                </div>
+              }
+            >
+              <CustomersScreen companySlug={companyId} companyName={companyName} />
+            </Suspense>
+          )}
+        </div>
+      </ViewTransition>
     </div>
   );
 };

@@ -282,7 +282,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onOpenAdminLo
               <button
                 type="button"
                 onClick={handleResetToEmail}
-                className="text-[11px] font-bold text-emerald-800 hover:text-emerald-950 px-2 py-1 rounded-md hover:bg-white transition-all cursor-pointer shrink-0 min-h-[36px] flex items-center"
+                className="text-[11px] font-bold text-emerald-800 hover:text-emerald-950 px-3 rounded-lg hover:bg-white transition-all active:scale-95 cursor-pointer shrink-0 min-h-[44px] flex items-center"
               >
                 Trocar
               </button>
@@ -291,14 +291,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onOpenAdminLo
 
           {/* Mensagens de Erro ou Sucesso */}
           {errorMsg && (
-            <div className="p-3.5 bg-rose-50 border border-rose-200/80 rounded-xl flex items-start space-x-2.5 text-xs text-rose-800 animate-in fade-in duration-200">
+            <div className="p-3.5 bg-rose-50 border border-rose-200/80 rounded-xl flex items-start space-x-2.5 text-xs text-rose-800 animate-fade-in">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <div className="flex-1 font-medium">{errorMsg}</div>
             </div>
           )}
 
           {successMsg && (
-            <div className="p-3.5 bg-emerald-50 border border-emerald-200/80 rounded-xl flex items-start space-x-2.5 text-xs text-emerald-900 animate-in fade-in duration-200">
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200/80 rounded-xl flex items-start space-x-2.5 text-xs text-emerald-900 animate-fade-in">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <div className="flex-1 font-medium">{successMsg}</div>
             </div>
@@ -379,12 +379,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onOpenAdminLo
                     required
                     autoFocus
                     autoComplete="current-password"
-                    className="w-full pl-10 pr-11 py-3 bg-white border border-stone-200 rounded-xl text-xs text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#0f3928] focus:border-transparent min-h-[48px] transition-all"
+                    className="w-full pl-10 pr-12 py-3 bg-white border border-stone-200 rounded-xl text-xs text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#0f3928] focus:border-transparent min-h-[48px] transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-stone-400 hover:text-stone-600 cursor-pointer"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="absolute inset-y-0 right-0 w-11 flex items-center justify-center text-stone-400 hover:text-stone-600 active:scale-95 transition-transform cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -447,12 +448,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onOpenAdminLo
                     required
                     minLength={6}
                     autoComplete="new-password"
-                    className="w-full pl-10 pr-11 py-3 bg-white border border-stone-200 rounded-xl text-xs text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#0f3928] focus:border-transparent min-h-[48px] transition-all"
+                    className="w-full pl-10 pr-12 py-3 bg-white border border-stone-200 rounded-xl text-xs text-stone-900 placeholder-stone-400 focus:outline-none focus:ring-2 focus:ring-[#0f3928] focus:border-transparent min-h-[48px] transition-all"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-stone-400 hover:text-stone-600 cursor-pointer"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    className="absolute inset-y-0 right-0 w-11 flex items-center justify-center text-stone-400 hover:text-stone-600 active:scale-95 transition-transform cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -478,7 +480,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess, onOpenAdminLo
 
           {/* 4. Etapa 2C: E-mail Não Habilitado (Acesso Fechado com Aviso de Suporte) */}
           {step === 'not_found' && (
-            <div className="space-y-5 animate-in fade-in duration-200">
+            <div className="space-y-5 animate-fade-in">
               <div className="p-4 bg-amber-50/80 border border-amber-200/90 rounded-2xl space-y-3">
                 <div className="flex items-center space-x-2 text-amber-900 font-bold text-xs">
                   <Headset className="w-4 h-4 text-amber-700" />

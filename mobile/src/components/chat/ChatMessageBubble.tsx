@@ -103,7 +103,7 @@ interface ChatMessageBubbleProps {
   statusLabel?: string | null;
 }
 
-export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = ({
+export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
   message,
   isPrivacyMode,
   isStreaming = false,
@@ -184,4 +184,5 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = ({
       </div>
     </div>
   );
-};
+});
+ChatMessageBubble.displayName = 'ChatMessageBubble';

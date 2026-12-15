@@ -19,6 +19,17 @@ import {
 
 // Hoisted Mask Helpers & RegExps (Vercel Best Practice: js-hoist-regexp)
 const NON_DIGITS_REGEX = /\D/g;
+const CPF_PART1_REGEX = /(\d{3})(\d)/;
+const CPF_PART2_REGEX = /(\d{3})(\d)/;
+const CPF_END_REGEX = /(\d{3})(\d{1,2})$/;
+const CNPJ_PART1_REGEX = /(\d{2})(\d)/;
+const CNPJ_PART2_REGEX = /(\d{3})(\d)/;
+const CNPJ_PART3_REGEX = /(\d{3})(\d)/;
+const CNPJ_END_REGEX = /(\d{4})(\d{1,2})$/;
+const PHONE_DDD_REGEX = /(\d{2})(\d)/;
+const PHONE_10_END_REGEX = /(\d{4})(\d{1,4})$/;
+const PHONE_11_END_REGEX = /(\d{5})(\d{1,4})$/;
+const CEP_REGEX = /(\d{5})(\d{1,3})$/;
 
 function formatPhoneNumber(phone?: string): string {
   if (!phone) return '';
@@ -37,30 +48,30 @@ function formatCpfCnpj(value: string, tipo: 'F' | 'J'): string {
   if (tipo === 'F') {
     const v = raw.slice(0, 11);
     return v
-      .replace(/(\d{3})(\d)/, '$1.$2')
-      .replace(/(\d{3})(\d)/, '$1.$2')
-      .replace(/(\d{3})(\d{1,2})$/, '$1-$2');
+      .replace(CPF_PART1_REGEX, '$1.$2')
+      .replace(CPF_PART2_REGEX, '$1.$2')
+      .replace(CPF_END_REGEX, '$1-$2');
   } else {
     const v = raw.slice(0, 14);
     return v
-      .replace(/(\d{2})(\d)/, '$1.$2')
-      .replace(/(\d{3})(\d)/, '$1.$2')
-      .replace(/(\d{3})(\d)/, '$1/$2')
-      .replace(/(\d{4})(\d{1,2})$/, '$1-$2');
+      .replace(CNPJ_PART1_REGEX, '$1.$2')
+      .replace(CNPJ_PART2_REGEX, '$1.$2')
+      .replace(CNPJ_PART3_REGEX, '$1/$2')
+      .replace(CNPJ_END_REGEX, '$1-$2');
   }
 }
 
 function formatPhone(value: string): string {
   const raw = value.replace(NON_DIGITS_REGEX, '').slice(0, 11);
   if (raw.length <= 10) {
-    return raw.replace(/(\d{2})(\d)/, '($1) $2').replace(/(\d{4})(\d{1,4})$/, '$1-$2');
+    return raw.replace(PHONE_DDD_REGEX, '($1) $2').replace(PHONE_10_END_REGEX, '$1-$2');
   }
-  return raw.replace(/(\d{2})(\d)/, '($1) $2').replace(/(\d{5})(\d{1,4})$/, '$1-$2');
+  return raw.replace(PHONE_DDD_REGEX, '($1) $2').replace(PHONE_11_END_REGEX, '$1-$2');
 }
 
 function formatCep(value: string): string {
   const raw = value.replace(NON_DIGITS_REGEX, '').slice(0, 8);
-  return raw.replace(/(\d{5})(\d{1,3})$/, '$1-$2');
+  return raw.replace(CEP_REGEX, '$1-$2');
 }
 
 interface CustomerRegistrationScreenProps {

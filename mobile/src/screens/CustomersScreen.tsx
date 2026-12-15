@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import {
   searchErpCustomers,
   fetchCustomerRegistrations,
@@ -6,7 +6,12 @@ import {
   rejectCustomerRegistration,
 } from '../services/api.js';
 import { CustomerErpDTO, CustomerRegistrationRecord } from '@ai-db/shared';
-import { ShareCustomerLinkModal } from '../components/ShareCustomerLinkModal.js';
+
+const ShareCustomerLinkModal = lazy(() =>
+  import('../components/ShareCustomerLinkModal.js').then((m) => ({
+    default: m.ShareCustomerLinkModal,
+  }))
+);
 import {
   Users,
   Search,
@@ -67,37 +72,59 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
     }
   }, [companySlug]);
 
-  // Busca clientes no ERP Firebird
+  const hasInitialSearchRunRef = useRef(false);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  // Busca clientes no ERP Firebird com cancelamento de requisições obsoletas
   const searchCustomers = useCallback(
     async (term: string) => {
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
       try {
         setIsLoadingErp(true);
-        const res = await searchErpCustomers(companySlug, term, 40);
+        const res = await searchErpCustomers(companySlug, term, 40, controller.signal);
+        if (controller.signal.aborted) return;
         if (res && res.success && Array.isArray(res.data)) {
           setErpCustomers(res.data);
         } else if (Array.isArray(res)) {
           setErpCustomers(res);
         }
       } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         console.error('Erro ao consultar clientes no ERP:', err);
       } finally {
-        setIsLoadingErp(false);
+        if (!controller.signal.aborted) {
+          setIsLoadingErp(false);
+        }
       }
     },
     [companySlug]
   );
 
-  // Inicialização e busca debounced
+  // Carrega fila de pendentes na inicialização
   useEffect(() => {
     loadPending();
-    searchCustomers('');
-  }, [loadPending, searchCustomers]);
+  }, [loadPending]);
 
+  // Busca inicial imediata (sem duplicação) e debounced nas digitações subsequentes
   useEffect(() => {
+    if (!hasInitialSearchRunRef.current) {
+      hasInitialSearchRunRef.current = true;
+      searchCustomers(searchTerm);
+      return () => {
+        searchAbortRef.current?.abort();
+      };
+    }
+
     const timer = setTimeout(() => {
       searchCustomers(searchTerm);
     }, 350);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      searchAbortRef.current?.abort();
+    };
   }, [searchTerm, searchCustomers]);
 
   // Aprova cadastro e envia para o ERP
@@ -167,13 +194,14 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
           Gestão cadastral e consulta ao ERP
         </p>
 
-        {/* Botão de Compartilhar Link com Recipiente Tonal Elegante */}
+        {/* Botão de Compartilhar Link com Recipiente Tonal Elegante (>= 44px Apple HIG) */}
         <button
+          type="button"
           onClick={() => {
             triggerHaptic(8);
             setIsShareModalOpen(true);
           }}
-          className="h-10 px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-850 border border-emerald-200/80 font-semibold text-xs flex items-center gap-2 active:scale-95 transition-all shadow-2xs cursor-pointer shrink-0"
+          className="min-h-[44px] px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200/80 font-semibold text-xs flex items-center gap-2 active:scale-95 transition-all shadow-2xs cursor-pointer shrink-0"
         >
           <Share2 className="w-4 h-4 text-emerald-700" />
           <span>Compartilhar Link</span>
@@ -358,7 +386,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
             placeholder="Buscar por nome, fantasia, CPF/CNPJ ou cidade..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full min-h-[48px] pl-10 pr-12 rounded-2xl bg-white border border-stone-200/90 text-sm text-stone-900 placeholder:text-stone-400 shadow-xs focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/10 transition-all outline-hidden"
+            className="w-full min-h-[48px] pl-10 pr-12 rounded-2xl bg-white border border-stone-200/90 text-sm text-stone-900 placeholder:text-stone-400 shadow-xs focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/10 transition-all outline-none"
           />
           {searchTerm && (
             <button
@@ -406,7 +434,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
               return (
                 <div
                   key={cli.codcfo}
-                  className="p-4 flex items-center justify-between gap-3 hover:bg-stone-50/50 transition-colors"
+                  className="list-item-virtual p-4 flex items-center justify-between gap-3 hover:bg-stone-50/50 transition-colors"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -452,13 +480,17 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
         )}
       </div>
 
-      {/* Modal de Compartilhamento do Link */}
-      <ShareCustomerLinkModal
-        isOpen={isShareModalOpen}
-        onClose={() => setIsShareModalOpen(false)}
-        companySlug={companySlug}
-        companyName={companyName}
-      />
+      {/* Modal de Compartilhamento do Link (lazy-loaded sob demanda) */}
+      {isShareModalOpen && (
+        <Suspense fallback={null}>
+          <ShareCustomerLinkModal
+            isOpen={isShareModalOpen}
+            onClose={() => setIsShareModalOpen(false)}
+            companySlug={companySlug}
+            companyName={companyName}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

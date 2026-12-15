@@ -26,6 +26,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   // Debounce de 300ms na digitação para evitar sobrecarga de requisições
   useEffect(() => {
@@ -37,12 +38,17 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
 
   const carregarItens = useCallback(
     async (isManualRefresh: boolean = false) => {
+      fetchAbortRef.current?.abort();
+
       if (!debouncedBusca) {
         setItems([]);
         setIsLoading(false);
         setIsRefreshing(false);
         return;
       }
+
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
 
       if (isManualRefresh) {
         setIsRefreshing(true);
@@ -52,16 +58,22 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
       setErrorMessage(null);
 
       try {
-        const res = await fetchItems(companyId, debouncedBusca, filtro, 40);
-        setItems(res.items || []);
-        if (res.config) {
-          setItensConfig(res.config);
-        }
+        const res = await fetchItems(companyId, debouncedBusca, filtro, 40, controller.signal);
+        if (controller.signal.aborted) return;
+        startTransition(() => {
+          setItems(res.items || []);
+          if (res.config) {
+            setItensConfig(res.config);
+          }
+        });
       } catch (err: any) {
+        if (err?.name === 'AbortError') return;
         setErrorMessage(err.message || 'Não foi possível carregar os itens.');
       } finally {
-        setIsLoading(false);
-        if (isManualRefresh) setIsRefreshing(false);
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+          if (isManualRefresh) setIsRefreshing(false);
+        }
       }
     },
     [companyId, debouncedBusca, filtro]
@@ -72,9 +84,13 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
     if (debouncedBusca) {
       carregarItens(false);
     } else {
+      fetchAbortRef.current?.abort();
       setItems([]);
       setIsLoading(false);
     }
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [debouncedBusca, filtro, carregarItens]);
 
   const handleClearSearch = () => {
@@ -277,8 +293,8 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
             const isSaldo2Negativo = saldo2 < 0;
 
             return (
-              <ViewTransition key={item.codigo} enter="slide-up" default="none">
-                <div className="p-3.5 bg-white rounded-2xl border border-emerald-950/5 shadow-[0_2px_8px_rgba(15,57,40,0.03)] hover:border-emerald-900/20 transition-all space-y-2">
+              <ViewTransition key={item.codigo} enter="slide-up" update="auto" default="none">
+                <div className="list-item-virtual p-3.5 bg-white rounded-2xl border border-emerald-950/5 shadow-[0_2px_8px_rgba(15,57,40,0.03)] hover:border-emerald-900/20 transition-all space-y-2">
                   {/* Linha 1: Código, Código de Barras e Unidade */}
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-2 flex-wrap gap-y-1">

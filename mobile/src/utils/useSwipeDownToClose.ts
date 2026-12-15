@@ -1,4 +1,9 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useRef, useCallback, useEffect } from 'react';
+import { triggerHaptic } from './haptics.js';
+
+const STATIC_GPU_STYLE: React.CSSProperties = {
+  willChange: 'transform',
+};
 
 export interface UseSwipeDownOptions {
   onClose: () => void;
@@ -10,8 +15,8 @@ export interface UseSwipeDownOptions {
  * Hook para adicionar gesto de puxar/arrastar para baixo para fechar (Pull-Down-to-Close / Swipe-to-Dismiss)
  * em Bottom Sheets e Modais no mobile e desktop, seguindo Apple HIG e Material Design 3.
  *
- * Utiliza manipulação direta do DOM via `requestAnimationFrame` para garantir 60fps/120fps sem engasgos
- * de re-renderização no React durante o arrasto.
+ * Utiliza manipulação direta do DOM via `requestAnimationFrame` e refs transitórios para garantir
+ * 60fps/120fps sem engasgos de re-renderização no React durante o arrasto.
  */
 export function useSwipeDownToClose({
   onClose,
@@ -21,18 +26,18 @@ export function useSwipeDownToClose({
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
 
-  const [isDragging, setIsDragging] = useState(false);
-  const [isClosing, setIsClosing] = useState(false);
-
   const startYRef = useRef(0);
   const currentYRef = useRef(0);
   const startTimeRef = useRef(0);
   const isDraggingRef = useRef(false);
   const isClosingRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
-  const closeTimeoutRef = useRef<any>(null);
+  const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   // Cleanup de timers e animações
   useEffect(() => {
@@ -46,16 +51,6 @@ export function useSwipeDownToClose({
     };
   }, []);
 
-  const triggerHaptic = useCallback((pattern: number | number[] = 6) => {
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      try {
-        navigator.vibrate?.(pattern);
-      } catch {
-        // Ignora caso não haja suporte
-      }
-    }
-  }, []);
-
   /**
    * Dispara a animação nativa suave de fechamento (Slide Down + Fade Backdrop)
    * antes de invocar o callback `onClose()`.
@@ -63,7 +58,6 @@ export function useSwipeDownToClose({
   const closeWithAnimation = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    setIsClosing(true);
     triggerHaptic(6);
 
     const sheet = sheetRef.current;
@@ -88,9 +82,8 @@ export function useSwipeDownToClose({
     closeTimeoutRef.current = setTimeout(() => {
       onCloseRef.current();
       isClosingRef.current = false;
-      setIsClosing(false);
     }, 240);
-  }, [triggerHaptic]);
+  }, []);
 
   const updatePosition = useCallback(
     (deltaY: number) => {
@@ -125,7 +118,6 @@ export function useSwipeDownToClose({
     currentYRef.current = touch.clientY;
     startTimeRef.current = Date.now();
     isDraggingRef.current = true;
-    setIsDragging(true);
 
     const sheet = sheetRef.current;
     if (sheet) {
@@ -159,7 +151,6 @@ export function useSwipeDownToClose({
   const handleTouchEnd = useCallback(() => {
     if (!isDraggingRef.current || isClosingRef.current) return;
     isDraggingRef.current = false;
-    setIsDragging(false);
 
     if (rafIdRef.current) {
       cancelAnimationFrame(rafIdRef.current);
@@ -190,7 +181,6 @@ export function useSwipeDownToClose({
   const handleTouchCancel = useCallback(() => {
     if (!isDraggingRef.current || isClosingRef.current) return;
     isDraggingRef.current = false;
-    setIsDragging(false);
 
     if (rafIdRef.current) {
       cancelAnimationFrame(rafIdRef.current);
@@ -220,7 +210,6 @@ export function useSwipeDownToClose({
       currentYRef.current = e.clientY;
       startTimeRef.current = Date.now();
       isDraggingRef.current = true;
-      setIsDragging(true);
 
       const sheet = sheetRef.current;
       if (sheet) {
@@ -252,7 +241,6 @@ export function useSwipeDownToClose({
 
         if (!isDraggingRef.current || isClosingRef.current) return;
         isDraggingRef.current = false;
-        setIsDragging(false);
 
         if (rafIdRef.current) {
           cancelAnimationFrame(rafIdRef.current);
@@ -289,8 +277,6 @@ export function useSwipeDownToClose({
   return {
     sheetRef,
     backdropRef,
-    isDragging,
-    isClosing,
     closeWithAnimation,
     dragHandleProps: {
       onTouchStart: handleTouchStart,
@@ -299,9 +285,7 @@ export function useSwipeDownToClose({
       onTouchCancel: handleTouchCancel,
       onMouseDown: handleMouseDown,
     },
-    sheetStyle: {
-      willChange: 'transform',
-    },
+    sheetStyle: STATIC_GPU_STYLE,
   };
 }
 
@@ -321,18 +305,18 @@ export function useSwipeRightToClose({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
 
-  const [isDragging, setIsDragging] = useState(false);
-  const [isClosing, setIsClosing] = useState(false);
-
   const startXRef = useRef(0);
   const currentXRef = useRef(0);
   const startTimeRef = useRef(0);
   const isDraggingRef = useRef(false);
   const isClosingRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
-  const closeTimeoutRef = useRef<any>(null);
+  const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     return () => {
@@ -345,16 +329,6 @@ export function useSwipeRightToClose({
     };
   }, []);
 
-  const triggerHaptic = useCallback((pattern: number | number[] = 6) => {
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      try {
-        navigator.vibrate?.(pattern);
-      } catch {
-        // Ignora caso não haja suporte
-      }
-    }
-  }, []);
-
   /**
    * Dispara a animação nativa suave de fechamento (Slide Right + Fade Backdrop)
    * antes de invocar o callback `onClose()`.
@@ -362,7 +336,6 @@ export function useSwipeRightToClose({
   const closeWithAnimation = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
-    setIsClosing(true);
     triggerHaptic(6);
 
     const drawer = drawerRef.current;
@@ -387,9 +360,8 @@ export function useSwipeRightToClose({
     closeTimeoutRef.current = setTimeout(() => {
       onCloseRef.current();
       isClosingRef.current = false;
-      setIsClosing(false);
     }, 240);
-  }, [triggerHaptic]);
+  }, []);
 
   const updatePosition = useCallback((deltaX: number) => {
     const drawer = drawerRef.current;
@@ -421,7 +393,6 @@ export function useSwipeRightToClose({
     currentXRef.current = touch.clientX;
     startTimeRef.current = Date.now();
     isDraggingRef.current = true;
-    setIsDragging(true);
 
     const drawer = drawerRef.current;
     if (drawer) {
@@ -455,7 +426,6 @@ export function useSwipeRightToClose({
   const handleTouchEnd = useCallback(() => {
     if (!isDraggingRef.current || isClosingRef.current) return;
     isDraggingRef.current = false;
-    setIsDragging(false);
 
     if (rafIdRef.current) {
       cancelAnimationFrame(rafIdRef.current);
@@ -486,7 +456,6 @@ export function useSwipeRightToClose({
   const handleTouchCancel = useCallback(() => {
     if (!isDraggingRef.current || isClosingRef.current) return;
     isDraggingRef.current = false;
-    setIsDragging(false);
 
     if (rafIdRef.current) {
       cancelAnimationFrame(rafIdRef.current);
@@ -507,8 +476,6 @@ export function useSwipeRightToClose({
   return {
     drawerRef,
     backdropRef,
-    isDragging,
-    isClosing,
     closeWithAnimation,
     dragProps: {
       onTouchStart: handleTouchStart,
@@ -516,8 +483,6 @@ export function useSwipeRightToClose({
       onTouchEnd: handleTouchEnd,
       onTouchCancel: handleTouchCancel,
     },
-    drawerStyle: {
-      willChange: 'transform',
-    },
+    drawerStyle: STATIC_GPU_STYLE,
   };
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import {
   X,
   Search,
@@ -49,6 +49,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
 }) => {
   const [activeType, setActiveType] = useState<DashboardDetailType>(initialType);
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [statusFilter, setStatusFilter] = useState<string>('TODOS');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -139,31 +140,31 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, closeWithAnimation]);
 
-  // Itens filtrados pela busca local instantânea
+  // Itens filtrados pela busca local com useDeferredValue (mantém teclado responsivo)
   const filteredOrders = useMemo(() => {
     if (!data?.orders) return [];
-    if (!searchTerm.trim()) return data.orders;
+    if (!deferredSearchTerm.trim()) return data.orders;
 
-    const term = searchTerm.toLowerCase().trim();
+    const term = deferredSearchTerm.toLowerCase().trim();
     return data.orders.filter((order) => {
       const matchClient = order.nomeCliente.toLowerCase().includes(term);
       const matchNumero = order.numeroMov.toLowerCase().includes(term);
       const matchVendedor = order.vendedor ? order.vendedor.toLowerCase().includes(term) : false;
       return matchClient || matchNumero || matchVendedor;
     });
-  }, [data?.orders, searchTerm]);
+  }, [data?.orders, deferredSearchTerm]);
 
   const filteredFinancial = useMemo(() => {
     if (!data?.financial) return [];
-    if (!searchTerm.trim()) return data.financial;
+    if (!deferredSearchTerm.trim()) return data.financial;
 
-    const term = searchTerm.toLowerCase().trim();
+    const term = deferredSearchTerm.toLowerCase().trim();
     return data.financial.filter((item) => {
       const matchClient = item.nomeCfo.toLowerCase().includes(term);
       const matchId = String(item.idLan).includes(term);
       return matchClient || matchId;
     });
-  }, [data?.financial, searchTerm]);
+  }, [data?.financial, deferredSearchTerm]);
 
   // Cálculo dinâmico do total dos itens filtrados
   const filteredTotalValue = useMemo(() => {
@@ -352,7 +353,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                   ? 'Buscar por fornecedor, cliente ou código...'
                   : 'Buscar por cliente, nº do pedido ou vendedor...'
               }
-              className="w-full min-h-[44px] pl-10 pr-11 py-2 text-xs sm:text-sm bg-stone-100/80 hover:bg-stone-100 focus:bg-white border border-stone-200/80 focus:border-emerald-700/80 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-700/10 transition-all text-stone-800 placeholder-stone-400"
+              className="w-full min-h-[44px] pl-10 pr-11 py-2 text-xs sm:text-sm bg-stone-100/80 hover:bg-stone-100 focus:bg-white border border-stone-200/80 focus:border-emerald-700/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-700/10 transition-all text-stone-800 placeholder-stone-400"
             />
             {searchTerm && (
               <button
@@ -473,7 +474,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                 const isPartial = order.statusPedido === 'P';
 
                 return (
-                  <div key={order.idMov} className="py-3.5 flex items-start justify-between gap-3 group">
+                  <div key={order.idMov} className="list-item-virtual py-3.5 flex items-start justify-between gap-3 group">
                     <div className="flex-1 min-w-0">
                       {/* Linha 1: Número e Badges sutis */}
                       <div className="flex items-center gap-2 mb-1 flex-wrap">
@@ -552,7 +553,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                 const isReceivable = item.tipo === 'R';
 
                 return (
-                  <div key={item.idLan} className="py-3.5 flex items-start justify-between gap-3 group">
+                  <div key={item.idLan} className="list-item-virtual py-3.5 flex items-start justify-between gap-3 group">
                     <div className="flex-1 min-w-0">
                       {/* Linha 1: Vencimento & Tag */}
                       <div className="flex items-center gap-2 mb-1 flex-wrap">
@@ -624,7 +625,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
             type="button"
             onClick={() => {
               triggerHaptic();
-              onClose();
+              closeWithAnimation();
             }}
             className="w-full min-h-[48px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold shadow-xs active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center"
           >

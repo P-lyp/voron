@@ -9,10 +9,64 @@ import {
   Receipt,
   Coins,
   FileText,
-  Wallet,
 } from 'lucide-react';
 import { DashboardPeriod, DashboardPaymentBreakdownDTO } from '@ai-db/shared';
 import { formatCurrency } from '../../utils/formatters.js';
+
+const PALETTE_BAR = [
+  '#059669', // emerald
+  '#0d9488', // teal
+  '#2563eb', // blue
+  '#7c3aed', // violet
+  '#d97706', // amber
+  '#e11d48', // rose
+  '#64748b', // slate
+] as const;
+
+function getPaymentIcon(nome: string, cod: string) {
+  const n = (nome + ' ' + cod).toUpperCase();
+  if (n.includes('PIX')) return QrCode;
+  if (n.includes('DINHEIRO') || n.includes('ESPECIE')) return Banknote;
+  if (
+    n.includes('CARTAO') ||
+    n.includes('CREDITO') ||
+    n.includes('DEBITO') ||
+    n.includes('VISA') ||
+    n.includes('MASTER') ||
+    n.includes('ELO')
+  ) {
+    return CreditCard;
+  }
+  if (n.includes('CHEQUE')) return FileText;
+  if (n.includes('BOLETO') || n.includes('DUPLICATA')) return Receipt;
+  return Coins;
+}
+
+function getPeriodDueLabel(period: DashboardPeriod): string {
+  switch (period) {
+    case 'dia':
+      return 'Vencendo hoje';
+    case 'ontem':
+      return 'Venceram ontem';
+    case 'este_mes':
+    case 'mes':
+      return 'Vencem no mês';
+    case 'semana':
+      return 'Vencem na semana';
+    case 'semana_passada':
+      return 'Venceram na semana ant.';
+    case 'mes_anterior':
+      return 'Venceram no mês ant.';
+    case '30d':
+      return 'Vencendo em 30 dias';
+    case 'ano':
+      return 'Vencem no ano';
+    case 'custom':
+      return 'Vencem no período';
+    default:
+      return 'Títulos em aberto';
+  }
+}
 
 export interface CardFinanceiroProps {
   receivables: number;
@@ -40,52 +94,7 @@ export const CardFinanceiro: React.FC<CardFinanceiroProps> = ({
   const totalFlow = receivables + payables;
   const receivablePercent = totalFlow > 0 ? Math.round((receivables / totalFlow) * 100) : 0;
   const payablePercent = totalFlow > 0 ? 100 - receivablePercent : 0;
-
-  const getPaymentIcon = (nome: string, cod: string) => {
-    const n = (nome + ' ' + cod).toUpperCase();
-    if (n.includes('PIX')) return QrCode;
-    if (n.includes('DINHEIRO') || n.includes('ESPECIE')) return Banknote;
-    if (n.includes('CARTAO') || n.includes('CREDITO') || n.includes('DEBITO') || n.includes('VISA') || n.includes('MASTER') || n.includes('ELO')) return CreditCard;
-    if (n.includes('CHEQUE')) return FileText;
-    if (n.includes('BOLETO') || n.includes('DUPLICATA')) return Receipt;
-    return Coins;
-  };
-
-  const PALETTE_BAR = [
-    '#059669', // emerald
-    '#0d9488', // teal
-    '#2563eb', // blue
-    '#7c3aed', // violet
-    '#d97706', // amber
-    '#e11d48', // rose
-    '#64748b', // slate
-  ];
-
-  const getPeriodDueLabel = (isReceivable: boolean) => {
-    switch (period) {
-      case 'dia':
-        return 'Vencendo hoje';
-      case 'ontem':
-        return 'Venceram ontem';
-      case 'este_mes':
-      case 'mes':
-        return 'Vencem no mês';
-      case 'semana':
-        return 'Vencem na semana';
-      case 'semana_passada':
-        return 'Venceram na semana ant.';
-      case 'mes_anterior':
-        return 'Venceram no mês ant.';
-      case '30d':
-        return 'Vencendo em 30 dias';
-      case 'ano':
-        return 'Vencem no ano';
-      case 'custom':
-        return 'Vencem no período';
-      default:
-        return 'Títulos em aberto';
-    }
-  };
+  const periodDueLabel = getPeriodDueLabel(period);
 
   return (
     <section className="w-full bg-white border border-emerald-900/10 rounded-2xl p-5 shadow-sm">
@@ -178,7 +187,7 @@ export const CardFinanceiro: React.FC<CardFinanceiroProps> = ({
           </span>
           <div className="flex items-center justify-between mt-1">
             <span className="text-[11px] font-medium text-emerald-800/80">
-              {getPeriodDueLabel(true)}
+              {periodDueLabel}
             </span>
             {onOpenReceber && (
               <ChevronRight className="w-3.5 h-3.5 text-emerald-700/60 group-hover:text-emerald-900 group-hover:translate-x-0.5 transition-all shrink-0" />
@@ -222,7 +231,7 @@ export const CardFinanceiro: React.FC<CardFinanceiroProps> = ({
           </span>
           <div className="flex items-center justify-between mt-1">
             <span className="text-[11px] font-medium text-amber-950/80">
-              {getPeriodDueLabel(false)}
+              {periodDueLabel}
             </span>
             {onOpenPagar && (
               <ChevronRight className="w-3.5 h-3.5 text-amber-800/60 group-hover:text-amber-950 group-hover:translate-x-0.5 transition-all shrink-0" />

@@ -1,25 +1,32 @@
 import React, { ReactNode } from 'react';
 
+export type ViewTransitionClassValue = 'auto' | 'none' | (string & {});
+
+export type ViewTransitionClassPerType = {
+  default: ViewTransitionClassValue;
+  [transitionType: string]: ViewTransitionClassValue;
+};
+
+export type ViewTransitionClass = ViewTransitionClassValue | ViewTransitionClassPerType;
+
 export interface ViewTransitionProps {
   children?: ReactNode;
   name?: string;
-  enter?: any;
-  exit?: any;
-  share?: any;
-  update?: any;
-  default?: any;
-  onEnter?: any;
-  onExit?: any;
-  onShare?: any;
-  onUpdate?: any;
+  enter?: ViewTransitionClass;
+  exit?: ViewTransitionClass;
+  share?: ViewTransitionClass;
+  update?: ViewTransitionClass;
+  default?: ViewTransitionClass;
+  onEnter?: (instance: unknown, types: string[]) => void | (() => void);
+  onExit?: (instance: unknown, types: string[]) => void | (() => void);
+  onShare?: (instance: unknown, types: string[]) => void | (() => void);
+  onUpdate?: (instance: unknown, types: string[]) => void | (() => void);
 }
 
 /**
- * Universal ViewTransition component:
- * 1. If React.ViewTransition is available in runtime (React Canary / React 19), delegates directly to it.
- * 2. If React.ViewTransition is undefined (React 18 or stale Vite cache), gracefully renders children
- *    and attaches viewTransitionName so CSS recipes and browser animations still work.
- * 3. Never throws "Element type is invalid: got undefined".
+ * Componente ViewTransition com tipagem segura e proteção de runtime:
+ * 1. Quando React.ViewTransition está disponível (React 19 Canary em @ai-db/mobile), delega diretamente.
+ * 2. Se ausente em ambiente legado, renderiza children sem lançar erro (degradação graciosa).
  */
 export const ViewTransition: React.FC<ViewTransitionProps> = (props) => {
   const NativeVT = (React as any).ViewTransition;
@@ -27,18 +34,7 @@ export const ViewTransition: React.FC<ViewTransitionProps> = (props) => {
     return <NativeVT {...props} />;
   }
 
-  const { children, name } = props;
-  if (name && React.isValidElement(children)) {
-    const existingStyle = (children.props as any)?.style || {};
-    return React.cloneElement(children as React.ReactElement<any>, {
-      style: {
-        ...existingStyle,
-        viewTransitionName: name,
-      },
-    });
-  }
-
-  return <>{children}</>;
+  return <>{props.children}</>;
 };
 
 export function addTransitionType(type: string): void {
@@ -48,20 +44,5 @@ export function addTransitionType(type: string): void {
 }
 
 export function startTransition(scope: () => void): void {
-  // If native startViewTransition exists in browser and React does not handle it internally
-  if (
-    typeof document !== 'undefined' &&
-    'startViewTransition' in document &&
-    !(React as any).ViewTransition
-  ) {
-    try {
-      (document as any).startViewTransition(() => {
-        React.startTransition(scope);
-      });
-      return;
-    } catch {
-      // Fallback to standard startTransition
-    }
-  }
   React.startTransition(scope);
 }

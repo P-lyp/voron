@@ -29,6 +29,12 @@
   scrollbar-width: none;
 }
 
+/* Virtualização leve via CSS para listas longas (Vercel Best Practice: rendering-content-visibility) */
+.list-item-virtual {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 96px;
+}
+
 /* ==========================================================================
    Safe Area Insets (Apple HIG & Viewport-Fit=Cover Spec)
    ========================================================================== */
@@ -187,6 +193,7 @@
 ::view-transition-group(.tab-underline) {
   animation-duration: 220ms;
   animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+  z-index: 110;
 }
 ::view-transition-old(.tab-underline),
 ::view-transition-new(.tab-underline) {
@@ -234,7 +241,10 @@
   .animate-drawer-backdrop,
   .animate-drawer-right,
   .animate-drawer-left,
-  .animate-drawer-bottom {
+  .animate-drawer-bottom,
+  .animate-fade-in,
+  .animate-slide-up,
+  .animate-scale-in {
     animation-duration: 0.01ms !important;
   }
 }

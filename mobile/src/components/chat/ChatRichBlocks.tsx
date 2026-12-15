@@ -90,7 +90,7 @@ const RegistrationLinkCard: React.FC<{
   );
 };
 
-export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = ({ blocks, isPrivacyMode }) => {
+export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ blocks, isPrivacyMode }) => {
   if (!blocks || blocks.length === 0) return null;
 
   return (
@@ -401,4 +401,5 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = ({ blocks, isPrivac
       })}
     </div>
   );
-};
+});
+ChatRichBlocks.displayName = 'ChatRichBlocks';

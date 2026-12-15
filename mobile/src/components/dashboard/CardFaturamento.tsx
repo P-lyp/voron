@@ -69,6 +69,16 @@ export const CardFaturamento: React.FC<CardFaturamentoProps> = ({
   return (
     <section
       onClick={handleClick}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleClick();
+              }
+            }
+          : undefined
+      }
       className={`w-full bg-gradient-to-b from-[#ffffff] to-[#f7f9f6] border border-emerald-900/10 rounded-2xl p-5 shadow-sm relative overflow-hidden transition-all group ${
         onClick
           ? 'cursor-pointer hover:border-emerald-900/25 active:scale-[0.99] select-none'

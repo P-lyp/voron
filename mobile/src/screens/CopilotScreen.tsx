@@ -126,14 +126,16 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
     onHasMessagesChange?.(messages.length > 0);
   }, [messages.length, onHasMessagesChange]);
 
-  // Persiste chat único localmente
+  // Persiste chat único localmente apenas quando o streaming termina (evita JSON.stringify a cada chunk SSE)
   useEffect(() => {
+    if (isSending) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
+      const trimmed = messages.slice(-30);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
     } catch {
       // ignora quota de storage
     }
-  }, [messages]);
+  }, [messages, isSending]);
 
   useEffect(() => {
     try {

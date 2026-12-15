@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { ViewTransition, startTransition } from '../utils/view-transitions.js';
 import {
   DashboardOverviewDTO,
@@ -14,21 +14,31 @@ import {
   Calendar,
   ChevronDown,
 } from 'lucide-react';
-import { PeriodFilterSheet } from '../components/PeriodFilterSheet.js';
 import {
   getPeriodDisplayLabel,
   getComparisonLabel,
   getPeriodShortDateBadge,
 } from '../utils/dateUtils.js';
-import {
-  CardFaturamento,
-  CardOrcamentos,
-  CardFinanceiro,
-  CardProdutos,
-  DashboardSkeleton,
-  DashboardDetailSheet,
-  CaixaDetailSheet,
-} from '../components/dashboard/index.js';
+import { CardFaturamento } from '../components/dashboard/CardFaturamento.js';
+import { CardOrcamentos } from '../components/dashboard/CardOrcamentos.js';
+import { CardFinanceiro } from '../components/dashboard/CardFinanceiro.js';
+import { CardProdutos } from '../components/dashboard/CardProdutos.js';
+import { DashboardSkeleton } from '../components/dashboard/DashboardSkeleton.js';
+
+// Lazy-load heavy sheets sob demanda (Vercel Best Practice: bundle-dynamic-imports)
+const PeriodFilterSheet = lazy(() =>
+  import('../components/PeriodFilterSheet.js').then((m) => ({ default: m.PeriodFilterSheet }))
+);
+const DashboardDetailSheet = lazy(() =>
+  import('../components/dashboard/DashboardDetailSheet.js').then((m) => ({
+    default: m.DashboardDetailSheet,
+  }))
+);
+const CaixaDetailSheet = lazy(() =>
+  import('../components/dashboard/CaixaDetailSheet.js').then((m) => ({
+    default: m.CaixaDetailSheet,
+  }))
+);
 
 interface DashboardScreenProps {
   data: DashboardOverviewDTO | null;
@@ -76,7 +86,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   }, [sortedCards, userRole]);
 
   if (isLoading || !data) {
-    return <DashboardSkeleton />;
+    return (
+      <ViewTransition exit="fade-out" default="none">
+        <DashboardSkeleton />
+      </ViewTransition>
+    );
   }
 
   const isServerOffline = Boolean(data && !data.isOnline);
@@ -101,10 +115,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const shortDateBadge = getPeriodShortDateBadge(period, customStartDate, customEndDate);
 
   return (
+    <ViewTransition enter="fade-in" default="none">
     <div className="flex flex-col w-full pb-6 space-y-4">
       {/* Alerta de Servidor Offline com animação enter/exit */}
       {isServerOffline && (
-        <ViewTransition enter="slide-down" exit="fade-out" default="none">
+        <ViewTransition enter="slide-up" exit="fade-out" default="none">
           <div className="bg-rose-50 border border-rose-200/80 rounded-2xl p-4 flex items-start space-x-3 text-rose-900 shadow-xs">
             <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-rose-600" />
             <div className="text-xs leading-relaxed">
@@ -144,7 +159,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   }`}
                 >
                   {period === 'dia' && (
-                    <ViewTransition name="dashboard-period-indicator" share="tab-underline">
+                    <ViewTransition name="dashboard-period-indicator" share="tab-underline" default="none">
                       <span className="absolute inset-0 rounded-full bg-[#0f3928] pointer-events-none" />
                     </ViewTransition>
                   )}
@@ -169,7 +184,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   }`}
                 >
                   {period === 'ontem' && (
-                    <ViewTransition name="dashboard-period-indicator" share="tab-underline">
+                    <ViewTransition name="dashboard-period-indicator" share="tab-underline" default="none">
                       <span className="absolute inset-0 rounded-full bg-[#0f3928] pointer-events-none" />
                     </ViewTransition>
                   )}
@@ -194,7 +209,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   }`}
                 >
                   {(period === 'este_mes' || period === 'mes') && (
-                    <ViewTransition name="dashboard-period-indicator" share="tab-underline">
+                    <ViewTransition name="dashboard-period-indicator" share="tab-underline" default="none">
                       <span className="absolute inset-0 rounded-full bg-[#0f3928] pointer-events-none" />
                     </ViewTransition>
                   )}
@@ -342,55 +357,64 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       )}
 
       {/* Modal / Bottom Sheet de Período Completo e Personalizado */}
-      <PeriodFilterSheet
-        isOpen={isPeriodSheetOpen}
-        onClose={() => setIsPeriodSheetOpen(false)}
-        currentPeriod={period}
-        customStartDate={customStartDate}
-        customEndDate={customEndDate}
-        onSelectPeriod={(newPeriod, customStart, customEnd) => {
-          startTransition(() => {
-            onPeriodChange(newPeriod, customStart, customEnd);
-          });
-        }}
-      />
+      {isPeriodSheetOpen && (
+        <Suspense fallback={null}>
+          <PeriodFilterSheet
+            isOpen={isPeriodSheetOpen}
+            onClose={() => setIsPeriodSheetOpen(false)}
+            currentPeriod={period}
+            customStartDate={customStartDate}
+            customEndDate={customEndDate}
+            onSelectPeriod={(newPeriod, customStart, customEnd) => {
+              startTransition(() => {
+                onPeriodChange(newPeriod, customStart, customEnd);
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Drawer / Bottom Sheet de Detalhamento dos Cards (Faturamento, Orçamentos, A Receber/A Pagar) */}
       {detailSheetType && (
-        <DashboardDetailSheet
-          isOpen={Boolean(detailSheetType)}
-          onClose={() => {
-            setDetailSheetType(null);
-          }}
-          initialType={detailSheetType}
-          period={period}
-          customStartDate={customStartDate}
-          customEndDate={customEndDate}
-          periodLabel={periodLabel}
-          isPrivacyMode={isPrivacyMode}
-          companyId={companyId}
-        />
+        <Suspense fallback={null}>
+          <DashboardDetailSheet
+            isOpen={Boolean(detailSheetType)}
+            onClose={() => {
+              setDetailSheetType(null);
+            }}
+            initialType={detailSheetType}
+            period={period}
+            customStartDate={customStartDate}
+            customEndDate={customEndDate}
+            periodLabel={periodLabel}
+            isPrivacyMode={isPrivacyMode}
+            companyId={companyId}
+          />
+        </Suspense>
       )}
 
       {/* Drawer Dedicado de Conferência de Caixa (Entradas & Saídas da FEXTRATO) */}
       {isCaixaSheetOpen && (
-        <CaixaDetailSheet
-          isOpen={isCaixaSheetOpen}
-          onClose={() => {
-            setIsCaixaSheetOpen(false);
-            setCaixaInitialCodForma(undefined);
-          }}
-          initialCodForma={caixaInitialCodForma}
-          codCaixa={data?.paymentBreakdown?.codCaixa}
-          nomeCaixa={data?.paymentBreakdown?.nomeCaixa}
-          period={period}
-          customStartDate={customStartDate}
-          customEndDate={customEndDate}
-          periodLabel={periodLabel}
-          isPrivacyMode={isPrivacyMode}
-          companyId={companyId}
-        />
+        <Suspense fallback={null}>
+          <CaixaDetailSheet
+            isOpen={isCaixaSheetOpen}
+            onClose={() => {
+              setIsCaixaSheetOpen(false);
+              setCaixaInitialCodForma(undefined);
+            }}
+            initialCodForma={caixaInitialCodForma}
+            codCaixa={data?.paymentBreakdown?.codCaixa}
+            nomeCaixa={data?.paymentBreakdown?.nomeCaixa}
+            period={period}
+            customStartDate={customStartDate}
+            customEndDate={customEndDate}
+            periodLabel={periodLabel}
+            isPrivacyMode={isPrivacyMode}
+            companyId={companyId}
+          />
+        </Suspense>
       )}
     </div>
+    </ViewTransition>
   );
 };
