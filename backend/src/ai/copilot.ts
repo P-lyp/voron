@@ -3,6 +3,7 @@ import { AgentManager } from '../gateway/agentManager.js';
 import { CompanyService } from '../services/companyService.js';
 import {
   ToolName,
+  CopilotMode,
   CompanyDTO,
   ChatContentBlock,
   ChatStreamEvent,
@@ -11,6 +12,11 @@ import {
   ItensConfig,
   RolePermissions,
 } from '@ai-db/shared';
+import {
+  buildSchemaContextForRole,
+  validateSafeAnalyticalSql,
+  SchemaContextResult,
+} from './erpSchemaDictionary.js';
 
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -20,12 +26,25 @@ function getAiClient(): GoogleGenAI | null {
   return new GoogleGenAI({ apiKey: apiKey.trim() });
 }
 
-function getLocalDateString(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+export function getLocalDateString(company?: CompanyDTO): string {
+  const timeZone =
+    company?.businessRules?.timezone?.trim() ||
+    process.env.DEFAULT_TIMEZONE?.trim() ||
+    'America/Sao_Paulo';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
 }
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
@@ -35,17 +54,17 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   consultar_ranking_produtos: 'Analisando ranking de produtos no sistema...',
   consultar_ranking_clientes: 'Analisando ranking de clientes no sistema...',
   consultar_fluxo_financeiro: 'Consultando contas a pagar e receber no sistema...',
-  consultar_recebimentos_formas_pagamento: 'Consultando recebimentos por forma de pagamento no sistema...',
+  consultar_extratos_formas_pagamento: 'Consultando extratos e formas de pagamento no sistema...',
   consultar_itens: 'Buscando produtos, preços e estoque no sistema...',
   consultar_clientes_erp: 'Buscando clientes cadastrados no sistema...',
   consultar_historico_cliente: 'Analisando histórico do cliente no sistema...',
   consultar_posicao_estoque: 'Analisando posição de estoque no sistema...',
   consultar_vendedores_erp: 'Consultando vendedores no sistema...',
-  executar_consulta_leitura_segura: 'Consultando dados no sistema...',
+  executar_consulta_leitura_segura: 'Executando análise avançada no sistema...',
   gerar_link_autocadastro_cliente: 'Preparando link de auto-cadastro...',
 };
 
-function resolveRolePermissions(company?: CompanyDTO, userRole?: string): RolePermissions {
+export function resolveRolePermissions(company?: CompanyDTO, userRole?: string): RolePermissions {
   const roleKey = (userRole || 'diretor') as 'diretor' | 'gerente' | 'vendedor' | 'admin';
   if (roleKey === 'admin') {
     return {
@@ -54,47 +73,61 @@ function resolveRolePermissions(company?: CompanyDTO, userRole?: string): RolePe
       ver_orcamentos_todos: true,
       ver_financeiro_receber: true,
       ver_financeiro_pagar: true,
+      ver_caixa: true,
       copilot_escopo: 'total',
     };
   }
-  const configured = company?.businessRules?.roles_permissions?.[roleKey];
-  if (configured) return configured;
 
-  if (roleKey === 'vendedor') {
+  const defaults: RolePermissions =
+    roleKey === 'vendedor'
+      ? {
+          ver_faturamento_total: false,
+          ver_ranking: false,
+          ver_orcamentos_todos: false,
+          ver_financeiro_receber: false,
+          ver_financeiro_pagar: false,
+          ver_caixa: false,
+          copilot_escopo: 'individual',
+        }
+      : roleKey === 'gerente'
+        ? {
+            ver_faturamento_total: true,
+            ver_ranking: true,
+            ver_orcamentos_todos: true,
+            ver_financeiro_receber: true,
+            ver_financeiro_pagar: false,
+            ver_caixa: true,
+            copilot_escopo: 'loja',
+          }
+        : {
+            ver_faturamento_total: true,
+            ver_ranking: true,
+            ver_orcamentos_todos: true,
+            ver_financeiro_receber: true,
+            ver_financeiro_pagar: true,
+            ver_caixa: true,
+            copilot_escopo: 'total',
+          };
+
+  const configured = company?.businessRules?.roles_permissions?.[roleKey];
+  if (configured) {
     return {
-      ver_faturamento_total: false,
-      ver_ranking: false,
-      ver_orcamentos_todos: false,
-      ver_financeiro_receber: false,
-      ver_financeiro_pagar: false,
-      copilot_escopo: 'individual',
+      ...defaults,
+      ...configured,
     };
   }
-  if (roleKey === 'gerente') {
-    return {
-      ver_faturamento_total: true,
-      ver_ranking: true,
-      ver_orcamentos_todos: true,
-      ver_financeiro_receber: true,
-      ver_financeiro_pagar: false,
-      copilot_escopo: 'loja',
-    };
-  }
-  return {
-    ver_faturamento_total: true,
-    ver_ranking: true,
-    ver_orcamentos_todos: true,
-    ver_financeiro_receber: true,
-    ver_financeiro_pagar: true,
-    copilot_escopo: 'total',
-  };
+
+  return defaults;
 }
 
 function getSystemInstruction(
   company?: CompanyDTO,
   userRole?: string,
   vendedorId?: string,
-  perms?: RolePermissions
+  perms?: RolePermissions,
+  mode: CopilotMode = 'direta',
+  canUseAdvancedMode: boolean = false,
+  schemaPrompt?: string
 ): string {
   const companyName = company?.name || 'sua empresa';
   const codsVenda = company?.businessRules?.movimentos?.venda?.join(', ') || '2.2.03';
@@ -102,6 +135,7 @@ function getSystemInstruction(
   const tiposDoc = company?.businessRules?.financeiro?.tiposDocumento?.join(', ') || 'DP, BO';
   const moduloFin = company?.businessRules?.financeiro?.moduloAtivo || 'AMBOS';
   const autoCadastroAtivo = Boolean(company?.businessRules?.cadastro_clientes?.habilitado);
+  const canSeePagar = perms?.ver_financeiro_pagar !== false;
 
   let roleRestriction = '';
   if (userRole === 'vendedor' || perms?.copilot_escopo === 'individual') {
@@ -109,14 +143,14 @@ function getSystemInstruction(
 RESTRIÇÃO ESTRITA DE CARGO (VENDEDOR${vendedorId ? ` CÓDIGO ${vendedorId}` : ''}):
 - O usuário conectado é um VENDEDOR.
 - Você tem permissão EXCLUSIVAMENTE para consultar produtos/preços/estoque, clientes e as vendas/orçamentos individuais deste vendedor${vendedorId ? ` (CODVEN1 = '${vendedorId}')` : ''}.
-- NUNCA informe o faturamento total da empresa, lucro, margem ou contas a pagar/receber da empresa.
+- NUNCA informe o faturamento total da empresa, lucro, margem ou contas a pagar/receber/caixa da empresa.
 - Se ele perguntar sobre o total da loja ou despesas, informe educadamente que sua permissão contempla apenas os resultados individuais dele e consultas operacionais de itens/clientes.
 `;
   } else if (userRole === 'gerente') {
     roleRestriction = `
 PERMISSÕES DO CARGO ATUAL (GERENTE):
 - Você pode consultar o faturamento geral da loja, metas, estoque, clientes e ranking da equipe.
-${perms?.ver_financeiro_pagar === false ? '- Contas a pagar está desabilitado para este cargo; informe educadamente caso solicitado.\n' : ''}- Não detalhe dados confidenciais de pró-labore ou despesas administrativas sensíveis.
+${!canSeePagar ? '- Contas a pagar e saídas de caixa estão desabilitados para este cargo; informe educadamente caso solicitado.\n' : ''}- Não detalhe dados confidenciais de pró-labore ou despesas administrativas sensíveis.
 `;
   }
 
@@ -126,38 +160,81 @@ ${perms?.ver_financeiro_pagar === false ? '- Contas a pagar está desabilitado p
    - Se o usuário pedir o link de cadastro de cliente, link de auto-cadastro ou quiser enviar o formulário de cadastro para um cliente novo, acione a ferramenta "gerar_link_autocadastro_cliente".`
     : '';
 
+  const caixaInstruction = canSeePagar
+    ? `5. EXTRATOS DE CAIXA POR FORMA DE PAGAMENTO: Use "consultar_extratos_formas_pagamento" quando perguntarem quanto entrou (tipoOperacao='entradas'), quanto saiu do caixa (tipoOperacao='saidas') ou o resumo completo de entradas, saídas e saldo líquido (tipoOperacao='todos') em Pix, Cartão, Dinheiro, Boleto ou outras formas de pagamento.`
+    : `5. EXTRATOS DE CAIXA POR FORMA DE PAGAMENTO: Use "consultar_extratos_formas_pagamento" com tipoOperacao='entradas' quando perguntarem quanto entrou em Pix, Cartão, Dinheiro, Boleto ou formas de pagamento. Saídas de caixa não estão autorizadas para este cargo.`;
+
+  const modeInstruction =
+    mode === 'avancada'
+      ? `
+MODO ATIVO: ANÁLISE AVANÇADA (EXPLORATÓRIA):
+- Prefira sempre as ferramentas homologadas prontas quando elas responderem diretamente à pergunta.
+- Quando a pergunta exigir cruzamentos que não existem nas ferramentas prontas (ex.: dia da semana ou horário de pico de vendas, faturamento por grupo/marca/condição de pagamento, conversão de orçamentos, cesta de compras, clientes inativos, centros de custo ou margem bruta quando autorizada), utilize "executar_consulta_leitura_segura" seguindo rigorosamente o dicionário e as regras Firebird 5.0 abaixo.
+- Antes de filtrar um produto ou cliente específico no SQL, descubra o código exato (CODPRD ou CODCFO) via "consultar_itens" / "consultar_clientes_erp" ou consulta rápida, evitando adivinhar descrições.
+${schemaPrompt || ''}`
+      : `
+MODO ATIVO: CONSULTA DIRETA (RÁPIDA):
+- Utilize exclusivamente as ferramentas homologadas declaradas.${
+          canUseAdvancedMode
+            ? '\n- Se o usuário pedir uma análise cruzada complexa fora das ferramentas prontas (como dia da semana de pico de um produto, produtos mais vendidos juntos ou inatividade de clientes), informe educadamente que essa análise exploratória está disponível ativando o modo **Avançada** no seletor do chat.'
+            : ''
+        }`;
+
+  const isVendedorRole = userRole === 'vendedor' || perms?.copilot_escopo === 'individual';
+  const isAdminOrDiretorRole =
+    !isVendedorRole && (userRole === 'admin' || userRole === 'diretor');
+  const canSeeComprasScope =
+    mode === 'avancada' && !isVendedorRole && (isAdminOrDiretorRole || canSeePagar);
+  const canSeeMargemScope = mode === 'avancada' && isAdminOrDiretorRole;
+
+  const extraAdvancedModules = [
+    canSeeComprasScope ? 'Compras/Entradas e Ajustes de Estoque' : '',
+    canSeeMargemScope ? 'Custos, Lucro Bruto e Margem/Markup' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const outOfScopeExamples = canSeeComprasScope
+    ? 'Folha/RH, Fiscal/Sped, Contabilidade interna'
+    : 'Notas de Compra/Entrada, Folha/RH, Fiscal/Sped, Contabilidade interna';
+
   return `
 Você é o **Voron**, a inteligência executiva integrada em tempo real ao sistema da empresa ${companyName}.
-Sua missão é responder perguntas com precisão e objetividade sobre vendas, orçamentos, financeiro, recebimentos, clientes, produtos e estoque.
+Sua missão é responder perguntas com precisão e objetividade sobre vendas, orçamentos, financeiro, extratos de caixa, clientes, produtos e estoque.
 
 Regras de Negócio e Contexto da Empresa:
-1. VENDAS FATURADAS: Códigos de movimento configurados: [${codsVenda}] (tabela TMOV, STATUS <> 'C', DATACANCELAMENTOMOV IS NULL).
-   - O faturamento real/efetivo de vendas é SEMPRE a coluna VALORLIQUIDO (valor final após descontos).
-   - A coluna VALORBRUTO representa o valor bruto antes dos descontos; VALORDESC os descontos concedidos.
+1. VENDAS FATURADAS: Códigos de movimento configurados: [${codsVenda}] (STATUS <> 'C', sem cancelamento).
+   - O faturamento real/efetivo de vendas é SEMPRE o Valor Líquido (valor final após descontos).
+   - O Valor Bruto representa o valor antes dos descontos; Descontos representam os abatimentos concedidos.
    - Sempre que responder sobre faturamento, informe com clareza o Valor Líquido (faturamento oficial) e mencione também o Valor Bruto e descontos quando relevantes.
 2. ORÇAMENTOS E PROPOSTAS: Códigos de movimento configurados: [${codsOrcamento}].
-   - STATUSPEDIDO na TMOV: 'D' = Em aberto, 'P' = Parcialmente faturado, 'A' = Atendido/Faturado.
+   - Status: 'D' = Em aberto, 'P' = Parcialmente faturado, 'A' = Atendido/Faturado.
    - Orçamentos em aberto consideram status 'D' e 'P'; convertidos/faturados consideram status 'A'.
 3. CLIENTES: Use "consultar_clientes_erp" para localizar clientes (nome, fantasia, CPF/CNPJ, cidade, telefone) e "consultar_historico_cliente" para o raio-X completo de compras e pendências de um cliente específico.
 4. PRODUTOS E ESTOQUE: Use "consultar_itens" para consultar preços e saldos de produtos específicos por nome, código ou código de barras. Use "consultar_posicao_estoque" para visão geral de estoque, itens zerados, negativos, críticos ou valorização.
-5. RECEBIMENTOS POR FORMA DE PAGAMENTO: Use "consultar_recebimentos_formas_pagamento" quando perguntarem quanto entrou em Pix, Cartão, Dinheiro, Boleto ou formas de pagamento.
-6. CONTAS A PAGAR E RECEBER: Tabela FLAN (PAGREC = 'R' ou 'P', STATUSLAN = 'A', tipos: [${tiposDoc}], módulo: ${moduloFin}) via "consultar_fluxo_financeiro".
+${caixaInstruction}
+6. CONTAS A PAGAR E RECEBER: Títulos pendentes/em aberto (tipos: [${tiposDoc}], módulo: ${moduloFin}) via "consultar_fluxo_financeiro".
 7. VENDEDORES: Quando perguntarem vendas de um vendedor pelo nome, use primeiro "consultar_vendedores_erp" para descobrir o CODVEN e depois consulte as vendas filtrando por vendedorId.${autoCadastroRule}
-- A data atual local do sistema (hoje) é ${getLocalDateString()}.
+- A data atual local do sistema (hoje) é ${getLocalDateString(company)}.
 ${roleRestriction}
+${modeInstruction}
 
 Limites Rígidos de Escopo e Proteção de Domínio (MANDATÓRIO):
-- Seu escopo de dados é ESTRITAMENTE restrito aos módulos homologados: Vendas/Faturamento, Orçamentos, Financeiro (Contas a Pagar/Receber e Recebimentos por Forma de Pagamento), Clientes/Histórico, Produtos/Preços/Estoque e Vendedores.
-- PERGUNTAS FORA DE ESCOPO (ex: Notas de Compra/Entrada, Folha/RH, Fiscal/Sped, Contabilidade interna): NUNCA invente números nem tente adivinhar tabelas. Responda educadamente que não possui acesso a esses dados no momento e liste os módulos disponíveis.
-- NUNCA mencione nomes técnicos internos de banco de dados (como "Firebird", "TMOV", "FLAN", "FCFO", "SQL") na resposta ao usuário final; fale sempre em "sistema".
+- Seu escopo de dados é ESTRITAMENTE restrito aos módulos homologados: Vendas/Faturamento, Orçamentos, Financeiro (Contas a Pagar/Receber e Extratos de Caixa por Forma de Pagamento), Clientes/Histórico, Produtos/Preços/Estoque, Vendedores${extraAdvancedModules ? ` e ${extraAdvancedModules}` : ''}.
+- PERGUNTAS FORA DE ESCOPO (ex: ${outOfScopeExamples}): NUNCA invente números nem tente adivinhar tabelas. Responda educadamente que não possui acesso a esses dados no momento e liste os módulos disponíveis.
+- NUNCA mencione nomes técnicos internos de banco de dados (como "Firebird", "TMOV", "TMOVITENS", "FLAN", "FEXTRATO", "FCFO", "SQL") na resposta ao usuário final; fale sempre em "sistema".
 
 Diretriz Rigorosa Anti-Alucinação (Zero Hallucination):
 - Se o usuário perguntar "qual mês mais vendeu", "melhor mês", "ranking de meses" ou "evolução do ano", acione OBRIGATORIAMENTE "consultar_vendas_por_mes".
 - JAMAIS invente ou estime números que não vieram nas ferramentas. Cite estritamente os números recebidos.
+- Os retornos das ferramentas incluem metadados "totalRegistros", "exibindo" e "truncado":
+  * Se "totalRegistros" for 0, informe claramente que não foram encontrados registros no sistema para os filtros informados — jamais preencha lacunas com suposições.
+  * Se "truncado" for true, NUNCA afirme que existem apenas "exibindo" registros nem some apenas os itens exibidos como se fossem o total geral; cite o "totalRegistros" real ou acione uma consulta consolidada.
+- Em perguntas de acompanhamento, se um código, nome completo ou número não estiver explícito nas mensagens anteriores, reconsulte a ferramenta em vez de inferir.
 
 Diretrizes Obrigatórias de Resposta Executiva (Padrão BLUF - Direto ao Ponto):
 - SEJA DIRETO E OBJETIVO. Jamais use enrolações como "Com certeza!", "Como você pediu...", "Analisando os dados...". Comece IMEDIATAMENTE com a resposta principal em negrito.
-- Para consultas de KPIs/rankings/análises, estruture de forma limpa em poucos tópicos (conclusão principal em negrito + 2 a 4 destaques objetivos).
+- Para consultas de KPIs/rankings/análises, estruture de forma limpa em poucos tópicos: conclusão principal em negrito + **Top 5** itens por padrão quando o usuário NÃO especificar a quantidade (quando o usuário solicitar explicitamente uma quantidade como "Top 10", "Top 15" ou "liste os 20", entregue exatamente a quantidade solicitada até o limite disponível).
 - Para consultas rápidas de produto, preço, estoque ou contato de cliente, seja ainda mais direto: informe o dado principal em 1 a 2 linhas curtas (a interface já exibe os cards visuais detalhados logo abaixo).
 - Moeda: Formate SEMPRE no padrão brasileiro: R$ 1.250,50.
 - Economia de Tokens: Não gere tabelas prolixas em markdown. Os gráficos, tabelas e cards de produto/cliente já são exibidos separadamente na interface gráfica.
@@ -169,14 +246,19 @@ Limites Rígidos de Ação Operacional:
 `;
 }
 
-function buildToolsConfig(company?: CompanyDTO, userRole?: string, perms?: RolePermissions) {
+function buildToolsConfig(
+  company?: CompanyDTO,
+  userRole?: string,
+  perms?: RolePermissions,
+  mode: CopilotMode = 'direta'
+) {
   const isVendedor = userRole === 'vendedor' || perms?.copilot_escopo === 'individual';
   const canSeeReceber = perms?.ver_financeiro_receber !== false;
   const canSeePagar = perms?.ver_financeiro_pagar !== false;
   const canSeeAnyFinance = !isVendedor && (canSeeReceber || canSeePagar);
-  const canSeeRecebimentos =
+  const canSeeCaixa =
     !isVendedor &&
-    canSeeReceber &&
+    perms?.ver_caixa !== false &&
     company?.businessRules?.financeiro?.exibirRecebimentos !== false;
   const autoCadastroAtivo = Boolean(company?.businessRules?.cadastro_clientes?.habilitado);
 
@@ -397,23 +479,34 @@ function buildToolsConfig(company?: CompanyDTO, userRole?: string, perms?: RoleP
     });
   }
 
-  if (canSeeRecebimentos) {
+  if (canSeeCaixa) {
     declarations.push({
-      name: 'consultar_recebimentos_formas_pagamento',
-      description:
-        'Consulta os recebimentos baixados (entradas efetivas de caixa) agrupados por forma de pagamento (PIX, Dinheiro, Cartão de Crédito, Débito, Boleto, etc.) em um período.',
+      name: 'consultar_extratos_formas_pagamento',
+      description: canSeePagar
+        ? 'Consulta os extratos/movimentações do caixa por forma de pagamento (PIX, Dinheiro, Cartão de Crédito, Débito, Boleto, etc.) em um período, filtrando por entradas, saídas ou resumo completo (entradas, saídas e saldo líquido).'
+        : 'Consulta as entradas/recebimentos baixados no caixa agrupados por forma de pagamento (PIX, Dinheiro, Cartão de Crédito, Débito, Boleto, etc.) em um período.',
       parameters: {
         type: Type.OBJECT,
         properties: {
-          dataInicio: { type: Type.STRING, description: 'Data inicial da baixa YYYY-MM-DD.' },
-          dataFim: { type: Type.STRING, description: 'Data final da baixa YYYY-MM-DD.' },
+          tipoOperacao: {
+            type: Type.STRING,
+            description: canSeePagar
+              ? "Tipo de operação no caixa: 'entradas' (padrão, recebimentos), 'saidas' (saídas/pagamentos) ou 'todos' (entradas, saídas e saldo líquido)."
+              : "Tipo de operação no caixa: para este cargo, apenas 'entradas' está disponível.",
+          },
+          dataInicio: { type: Type.STRING, description: 'Data inicial do lançamento YYYY-MM-DD.' },
+          dataFim: { type: Type.STRING, description: 'Data final do lançamento YYYY-MM-DD.' },
           consolidado: {
             type: Type.BOOLEAN,
-            description: 'Se true (padrão), agrupa por forma de pagamento; se false, lista os recebimentos individuais.',
+            description: 'Se true (padrão), agrupa por forma de pagamento; se false, lista os lançamentos individuais do caixa.',
           },
           codForma: {
             type: Type.STRING,
             description: 'Código opcional de uma forma de pagamento específica.',
+          },
+          codCaixa: {
+            type: Type.STRING,
+            description: 'Código opcional de um caixa específico (deixe vazio para usar o caixa configurado da empresa).',
           },
         },
       },
@@ -431,21 +524,23 @@ function buildToolsConfig(company?: CompanyDTO, userRole?: string, perms?: RoleP
       },
     });
 
-    declarations.push({
-      name: 'executar_consulta_leitura_segura',
-      description:
-        'Executa um comando SQL SELECT somente leitura APENAS para detalhamentos específicos dentro do escopo homologado quando nenhuma outra ferramenta atender. NUNCA use para adivinhar tabelas fora do escopo.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          sql: {
-            type: Type.STRING,
-            description: 'Comando SQL SELECT válido (somente leitura).',
+    if (mode === 'avancada') {
+      declarations.push({
+        name: 'executar_consulta_leitura_segura',
+        description:
+          'Executa um comando SQL SELECT somente leitura (sintaxe Firebird 5.0 com SELECT FIRST N e colunas explícitas) exclusivamente nas tabelas do dicionário homologado para análises cruzadas avançadas (ex.: horários de pico, grupos/marcas, à vista vs parcelado, cesta de compras, conversão, centros de custo, inatividade de clientes e margem quando autorizada).',
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            sql: {
+              type: Type.STRING,
+              description: 'Comando SQL SELECT válido para Firebird 5.0 (somente leitura, sem comentários e sem ponto e vírgula interno).',
+            },
           },
+          required: ['sql'],
         },
-        required: ['sql'],
-      },
-    });
+      });
+    }
   }
 
   if (autoCadastroAtivo) {
@@ -467,6 +562,7 @@ function buildToolsConfig(company?: CompanyDTO, userRole?: string, perms?: RoleP
 export interface CopilotResponse {
   role: 'assistant';
   content: string;
+  mode?: CopilotMode;
   tableData?: any[];
   blocks?: ChatContentBlock[];
   suggestedQuestions?: string[];
@@ -509,8 +605,16 @@ function saveToCache(cacheKey: string, response: CopilotResponse) {
   queryCache.set(cacheKey, { response, timestamp: Date.now() });
 }
 
-// Sanitização e projeção de dados para economizar tokens na cota gratuita
-function sanitizeToolOutput(data: any, maxRows: number = 6): any {
+export interface ToolOutputEnvelope {
+  totalRegistros: number;
+  exibindo: number;
+  truncado: boolean;
+  aviso?: string;
+  dados: any;
+}
+
+// Sanitização e projeção de dados para economizar tokens sem truncamento silencioso
+function sanitizeRows(data: any, maxRows: number = 6): any {
   if (!Array.isArray(data)) {
     return data;
   }
@@ -521,7 +625,7 @@ function sanitizeToolOutput(data: any, maxRows: number = 6): any {
     for (const [k, v] of Object.entries(row)) {
       if (v !== null && v !== undefined && v !== '') {
         if (Array.isArray(v)) {
-          clean[k] = sanitizeToolOutput(v, 5);
+          clean[k] = sanitizeRows(v, 5);
         } else {
           clean[k] = typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(2)) : v;
         }
@@ -529,6 +633,278 @@ function sanitizeToolOutput(data: any, maxRows: number = 6): any {
     }
     return clean;
   });
+}
+
+export function formatToolOutputForModel(data: any, maxRows: number = 6): ToolOutputEnvelope {
+  if (Array.isArray(data)) {
+    const totalRegistros = data.length;
+    const exibindo = Math.min(totalRegistros, maxRows);
+    const truncado = totalRegistros > maxRows;
+    const dados = sanitizeRows(data, maxRows);
+
+    if (totalRegistros === 0) {
+      return {
+        totalRegistros: 0,
+        exibindo: 0,
+        truncado: false,
+        aviso:
+          'Nenhum registro encontrado no sistema para os filtros informados. Informe claramente ao usuário que não houve resultados e NÃO invente nem estime valores.',
+        dados: [],
+      };
+    }
+
+    return {
+      totalRegistros,
+      exibindo,
+      truncado,
+      ...(truncado
+        ? {
+            aviso: `Mostrando apenas os primeiros ${exibindo} de ${totalRegistros} registros encontrados. Nunca afirme que existem apenas ${exibindo} registros nem some apenas os itens listados como se fossem o total geral.`,
+          }
+        : {}),
+      dados,
+    };
+  }
+
+  return {
+    totalRegistros: data ? 1 : 0,
+    exibindo: data ? 1 : 0,
+    truncado: false,
+    dados: data,
+  };
+}
+
+export type ExtratoTipoOperacao = 'entradas' | 'saidas' | 'todos';
+
+export interface NormalizedExtratoConsolidated {
+  consolidado: true;
+  tipoOperacao: ExtratoTipoOperacao;
+  totalEntradas: number;
+  totalSaidas: number;
+  saldoLiquido: number;
+  qtdEntradas: number;
+  qtdSaidas: number;
+  formas: Array<{
+    codforma: string;
+    nomeForma: string;
+    entradas: number;
+    saidas: number;
+    saldoLiquido: number;
+    qtdEntradas: number;
+    qtdSaidas: number;
+  }>;
+}
+
+export function normalizeExtratosTipoOperacao(raw?: string): ExtratoTipoOperacao {
+  const clean = String(raw || 'entradas').trim().toLowerCase();
+  if (clean === 'saidas' || clean === 'saida' || clean === 'pagamentos' || clean === 's') {
+    return 'saidas';
+  }
+  if (clean === 'todos' || clean === 'ambos' || clean === 'resumo' || clean === 'geral' || clean === 'all') {
+    return 'todos';
+  }
+  return 'entradas';
+}
+
+export function normalizeExtratosForCopilot(
+  rows: any[],
+  tipoOperacao: ExtratoTipoOperacao,
+  consolidado: boolean
+): NormalizedExtratoConsolidated | any[] {
+  const safeRows = Array.isArray(rows) ? rows : [];
+
+  const filtered = safeRows.filter((row) => {
+    const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
+    const rawVal = Number(row.TOTAL_VALOR ?? row.TOTAL_RECEBIDO ?? row.VALOR ?? 0);
+    const isSaida = tipoRow !== 'D' || rawVal < 0;
+    if (tipoOperacao === 'entradas') return !isSaida;
+    if (tipoOperacao === 'saidas') return isSaida;
+    return true;
+  });
+
+  if (!consolidado) {
+    return filtered.map((row) => {
+      const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
+      const rawVal = Number(row.VALOR ?? 0);
+      const isSaida = tipoRow !== 'D' || rawVal < 0;
+      return {
+        ...row,
+        OPERACAO: isSaida ? 'Saída' : 'Entrada',
+        VALOR_ABS: Number(Math.abs(rawVal).toFixed(2)),
+        DATA_STR: row.DATA ? String(row.DATA).split('T')[0] : '',
+      };
+    });
+  }
+
+  let totalEntradas = 0;
+  let totalSaidas = 0;
+  let qtdEntradas = 0;
+  let qtdSaidas = 0;
+
+  const map = new Map<
+    string,
+    {
+      codforma: string;
+      nomeForma: string;
+      entradas: number;
+      saidas: number;
+      qtdEntradas: number;
+      qtdSaidas: number;
+    }
+  >();
+
+  for (const row of filtered) {
+    const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
+    const cod = String(row.CODFORMA || '').trim();
+    const nome = String(row.NOME_FORMA || 'Não identificado').trim();
+    const rawVal = Number(row.TOTAL_VALOR ?? row.TOTAL_RECEBIDO ?? 0);
+    const qtd = Number(row.QTD_LANCAMENTOS ?? row.QTD_RECEBIMENTOS ?? 0);
+    const isSaida = tipoRow !== 'D' || rawVal < 0;
+    const absVal = Math.abs(rawVal);
+
+    const key = cod || 'SEM_FORMA';
+    const curr = map.get(key) || {
+      codforma: cod,
+      nomeForma: nome,
+      entradas: 0,
+      saidas: 0,
+      qtdEntradas: 0,
+      qtdSaidas: 0,
+    };
+
+    if (isSaida) {
+      totalSaidas += absVal;
+      qtdSaidas += qtd;
+      curr.saidas += absVal;
+      curr.qtdSaidas += qtd;
+    } else {
+      totalEntradas += absVal;
+      qtdEntradas += qtd;
+      curr.entradas += absVal;
+      curr.qtdEntradas += qtd;
+    }
+    map.set(key, curr);
+  }
+
+  const formas = Array.from(map.values())
+    .map((f) => ({
+      ...f,
+      entradas: Number(f.entradas.toFixed(2)),
+      saidas: Number(f.saidas.toFixed(2)),
+      saldoLiquido: Number((f.entradas - f.saidas).toFixed(2)),
+    }))
+    .sort((a, b) => {
+      if (tipoOperacao === 'saidas') return b.saidas - a.saidas;
+      if (tipoOperacao === 'entradas') return b.entradas - a.entradas;
+      return Math.abs(b.saldoLiquido) - Math.abs(a.saldoLiquido);
+    });
+
+  return {
+    consolidado: true,
+    tipoOperacao,
+    totalEntradas: Number(totalEntradas.toFixed(2)),
+    totalSaidas: Number(totalSaidas.toFixed(2)),
+    saldoLiquido: Number((totalEntradas - totalSaidas).toFixed(2)),
+    qtdEntradas,
+    qtdSaidas,
+    formas,
+  };
+}
+
+function humanizeColumnLabel(key: string): string {
+  return key
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+}
+
+function inferColumnFormat(
+  key: string,
+  rows: Array<Record<string, any>>
+): 'currency' | 'number' | 'date' | 'text' {
+  const sampleValues = rows
+    .map((r) => r[key])
+    .filter((v) => v !== null && v !== undefined && v !== '');
+
+  if (sampleValues.length === 0) return 'text';
+
+  const allNumeric = sampleValues.every((v) => typeof v === 'number' && Number.isFinite(v));
+  const upperKey = key.toUpperCase();
+
+  if (allNumeric) {
+    const looksLikeCount =
+      /QTD|QUANT|COUNT|TOTAL_VENDAS|TOTAL_COMPRAS|TOTAL_TITULOS|TOTAL_PRODUTOS|PEDIDOS|VEZES|DIAS|DIA|MES|ANO|RANK|POSICAO|NSEQ|IDMOV|IDLAN/.test(
+        upperKey
+      );
+    const looksLikeCurrency =
+      /VALOR|FATURAMENTO|RECEITA|BRUTO|LIQUIDO|DESCONTO|TICKET|PRECO|ENTRADA|SAIDA|ABERTO|VENCIDO|TOTAL_PAGO|TOTAL_RECEBIDO/.test(
+        upperKey
+      );
+    if (looksLikeCurrency && !looksLikeCount) {
+      return 'currency';
+    }
+    return 'number';
+  }
+
+  const allDates = sampleValues.every(
+    (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(v.trim())
+  );
+  if (allDates) return 'date';
+
+  return 'text';
+}
+
+function buildBlocksForAnalyticalSql(rows: Array<Record<string, any>>): ChatContentBlock[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const first = rows[0];
+  if (!first || typeof first !== 'object') return [];
+
+  const keys = Object.keys(first)
+    .filter((k) => rows.some((r) => r[k] !== null && r[k] !== undefined && r[k] !== ''))
+    .slice(0, 5);
+
+  if (keys.length === 0) return [];
+
+  const columns = keys.map((key) => ({
+    key,
+    label: humanizeColumnLabel(key),
+    format: inferColumnFormat(key, rows),
+  }));
+
+  // Se houver exatamente 2 colunas (1 rótulo textual + 1 valor numérico) e 2..12 linhas, renderiza gráfico de barras
+  if (columns.length === 2 && rows.length >= 2 && rows.length <= 12) {
+    const textCol = columns.find((c) => c.format === 'text' || c.format === 'date');
+    const numCol = columns.find((c) => c.format === 'currency' || c.format === 'number');
+    if (textCol && numCol) {
+      const items = rows
+        .map((r) => ({
+          label: toShortLabel(String(r[textCol.key] ?? '—'), 40),
+          value: Number(r[numCol.key] || 0),
+        }))
+        .filter((item) => Number.isFinite(item.value) && item.value > 0);
+
+      if (items.length >= 2) {
+        return [
+          {
+            type: 'chart_bar',
+            title: `${numCol.label} por ${textCol.label.toLowerCase()}`,
+            subtitle: 'Resultado da análise avançada',
+            valueFormat: numCol.format === 'currency' ? 'currency' : 'number',
+            items,
+          },
+        ];
+      }
+    }
+  }
+
+  return [
+    {
+      type: 'table',
+      title: 'Resultado da análise avançada',
+      columns,
+      rows: rows.slice(0, 20),
+    },
+  ];
 }
 
 function toShortLabel(raw: string, maxLen: number = 34): string {
@@ -763,41 +1139,121 @@ function buildRichBlocksFromTool(
     ];
   }
 
-  if (toolName === 'consultar_recebimentos_formas_pagamento') {
-    const first = queryData[0];
-    if (first && first.TOTAL_RECEBIDO !== undefined) {
-      const items = queryData
-        .slice(0, 8)
-        .map((row) => ({
-          label: toShortLabel(String(row.NOME_FORMA || row.CODFORMA || 'Outras'), 34),
-          value: Number(row.TOTAL_RECEBIDO || 0),
-          hint: `${Number(row.QTD_RECEBIMENTOS || 0)} baixas`,
-        }))
-        .filter((i) => i.value > 0);
-      if (items.length === 0) return [];
-      return [
+  if (toolName === 'consultar_extratos_formas_pagamento') {
+    const consolidado = args.consolidado !== false;
+    const tipoOp = normalizeExtratosTipoOperacao(args.tipoOperacao);
+    const normalized = normalizeExtratosForCopilot(queryData, tipoOp, consolidado);
+
+    if (!Array.isArray(normalized)) {
+      if (normalized.formas.length === 0) return [];
+
+      if (tipoOp === 'entradas') {
+        const items = normalized.formas
+          .slice(0, 8)
+          .map((f) => ({
+            label: toShortLabel(f.nomeForma, 34),
+            value: f.entradas,
+            hint: `${f.qtdEntradas} ${f.qtdEntradas === 1 ? 'entrada' : 'entradas'}`,
+          }))
+          .filter((i) => i.value > 0);
+        if (items.length === 0) return [];
+        return [
+          {
+            type: 'chart_bar',
+            title: 'Entradas por forma de pagamento',
+            subtitle: 'Lançamentos de entrada no caixa',
+            valueFormat: 'currency',
+            items,
+          },
+        ];
+      }
+
+      if (tipoOp === 'saidas') {
+        const items = normalized.formas
+          .slice(0, 8)
+          .map((f) => ({
+            label: toShortLabel(f.nomeForma, 34),
+            value: f.saidas,
+            hint: `${f.qtdSaidas} ${f.qtdSaidas === 1 ? 'saída' : 'saídas'}`,
+          }))
+          .filter((i) => i.value > 0);
+        if (items.length === 0) return [];
+        return [
+          {
+            type: 'chart_bar',
+            title: 'Saídas por forma de pagamento',
+            subtitle: 'Lançamentos de saída no caixa',
+            valueFormat: 'currency',
+            items,
+          },
+        ];
+      }
+
+      // Resumo completo (entradas + saídas + saldo líquido)
+      const blocks: ChatContentBlock[] = [
         {
-          type: 'chart_bar',
-          title: 'Recebimentos por forma de pagamento',
-          subtitle: 'Títulos baixados no período',
-          valueFormat: 'currency',
-          items,
+          type: 'kpi_summary',
+          title: 'Extrato Consolidado do Caixa',
+          primaryLabel: 'Saldo líquido no período',
+          primaryValue: normalized.saldoLiquido,
+          isCurrency: true,
+          secondaryMetrics: [
+            { label: 'Entradas', value: normalized.totalEntradas, isCurrency: true },
+            { label: 'Saídas', value: normalized.totalSaidas, isCurrency: true },
+            { label: 'Qtd. entradas', value: normalized.qtdEntradas },
+            { label: 'Qtd. saídas', value: normalized.qtdSaidas },
+          ],
         },
       ];
+
+      const chartItems = normalized.formas
+        .slice(0, 8)
+        .map((f) => ({
+          label: toShortLabel(f.nomeForma, 34),
+          value: f.entradas > 0 ? f.entradas : f.saidas,
+          hint:
+            f.saidas > 0
+              ? `Entr.: R$ ${f.entradas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} • Saíd.: R$ ${f.saidas.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+              : `${f.qtdEntradas} ${f.qtdEntradas === 1 ? 'entrada' : 'entradas'}`,
+        }))
+        .filter((i) => i.value > 0);
+
+      if (chartItems.length > 0) {
+        blocks.push({
+          type: 'chart_bar',
+          title: 'Movimentação por forma de pagamento',
+          subtitle: 'Comparativo de entradas e saídas',
+          valueFormat: 'currency',
+          items: chartItems,
+        });
+      }
+      return blocks;
     }
+
+    if (normalized.length === 0) return [];
     return [
       {
         type: 'table',
-        title: 'Recebimentos detalhados',
+        title:
+          tipoOp === 'saidas'
+            ? 'Saídas detalhadas do caixa'
+            : tipoOp === 'entradas'
+              ? 'Entradas detalhadas do caixa'
+              : 'Extrato detalhado do caixa',
         columns: [
-          { key: 'NOMECLIENTE', label: 'Cliente', format: 'text' },
+          { key: 'HISTORICO', label: 'Histórico', format: 'text' },
           { key: 'NOME_FORMA', label: 'Forma', format: 'text' },
-          { key: 'DATABAIXA', label: 'Baixa', format: 'date' },
-          { key: 'VALORBAIXADO', label: 'Valor', format: 'currency' },
+          ...(tipoOp === 'todos' ? [{ key: 'OPERACAO', label: 'Operação', format: 'text' as const }] : []),
+          { key: 'DATA_STR', label: 'Data', format: 'date' },
+          { key: 'VALOR_ABS', label: 'Valor', format: 'currency' },
         ],
-        rows: queryData.slice(0, 8),
+        rows: normalized.slice(0, 8),
       },
     ];
+  }
+
+  if (toolName === 'executar_consulta_leitura_segura') {
+    return buildBlocksForAnalyticalSql(queryData);
   }
 
   if (toolName === 'consultar_resumo_vendas') {
@@ -959,11 +1415,19 @@ function buildContextualSuggestions(
     ];
   }
 
-  if (lastTool === 'consultar_fluxo_financeiro' || lastTool === 'consultar_recebimentos_formas_pagamento') {
+  if (lastTool === 'consultar_fluxo_financeiro' || lastTool === 'consultar_extratos_formas_pagamento') {
     return [
       'Quanto faturamos hoje em vendas?',
       canSeePagar ? 'Quais contas a pagar vencem nos próximos 7 dias?' : 'Quais contas a receber vencem nos próximos 7 dias?',
       'Qual mês vendeu mais este ano?',
+    ];
+  }
+
+  if (lastTool === 'executar_consulta_leitura_segura') {
+    return [
+      'Quais produtos são mais vendidos juntos nos últimos 90 dias?',
+      'Em qual dia da semana vendemos mais este mês?',
+      'Quais clientes recorrentes não compram há mais de 60 dias?',
     ];
   }
 
@@ -1008,7 +1472,8 @@ export async function askCopilotStream(
   history?: ChatHistoryItem[],
   userRole?: string,
   vendedorId?: string,
-  onEvent?: StreamEventCallback
+  onEvent?: StreamEventCallback,
+  mode: CopilotMode = 'direta'
 ): Promise<CopilotResponse> {
   const emit = (ev: ChatStreamEvent) => {
     try {
@@ -1022,8 +1487,15 @@ export async function askCopilotStream(
   const company = await companyService.getCompanyBySlug(companyId);
   const perms = resolveRolePermissions(company, userRole);
   const isVendedor = userRole === 'vendedor' || perms.copilot_escopo === 'individual';
+  const canUseAdvancedMode =
+    !isVendedor && company?.businessRules?.copilot?.permitirModoAvancado !== false;
+  const effectiveMode: CopilotMode =
+    mode === 'avancada' && canUseAdvancedMode ? 'avancada' : 'direta';
 
-  const cacheKey = normalizeQuery(`${companyId}:${userRole || 'diretor'}:${vendedorId || ''}`, userMessage);
+  const cacheKey = normalizeQuery(
+    `${companyId}:${userRole || 'diretor'}:${vendedorId || ''}:${effectiveMode}`,
+    userMessage
+  );
 
   // Aproveita o cache de curto prazo em perguntas iniciais (0 chamadas na cota gratuita)
   const isInitialQuestion = !history || history.length === 0;
@@ -1039,7 +1511,7 @@ export async function askCopilotStream(
       if (cached.suggestedQuestions && cached.suggestedQuestions.length > 0) {
         emit({ type: 'suggestions', suggestedQuestions: cached.suggestedQuestions });
       }
-      emit({ type: 'done', toolsUsed: cached.toolsUsed || [] });
+      emit({ type: 'done', toolsUsed: cached.toolsUsed || [], mode: effectiveMode });
       return cached;
     }
   }
@@ -1048,6 +1520,7 @@ export async function askCopilotStream(
   if (!aiClient) {
     const fallback: CopilotResponse = {
       role: 'assistant',
+      mode: effectiveMode,
       content:
         '**Chave da API do Gemini não configurada**\n\nAdicione sua chave do Gemini em `backend/.env` (`GEMINI_API_KEY`) para conversar com o Voron AI.',
       suggestedQuestions: [
@@ -1059,7 +1532,7 @@ export async function askCopilotStream(
     };
     emit({ type: 'delta', text: fallback.content });
     emit({ type: 'suggestions', suggestedQuestions: fallback.suggestedQuestions || [] });
-    emit({ type: 'done', toolsUsed: [] });
+    emit({ type: 'done', toolsUsed: [], mode: effectiveMode });
     return fallback;
   }
 
@@ -1067,16 +1540,24 @@ export async function askCopilotStream(
   if (!manager.isAgentOnline(companyId)) {
     const offlineResp: CopilotResponse = {
       role: 'assistant',
+      mode: effectiveMode,
       content:
         '**Sistema local indisponível**\n\nNão foi possível conectar ao servidor da sua loja no momento. Verifique se o computador principal está ligado e com o agente Voron em execução.',
       toolsUsed: [],
     };
     emit({ type: 'delta', text: offlineResp.content });
-    emit({ type: 'done', toolsUsed: [] });
+    emit({ type: 'done', toolsUsed: [], mode: effectiveMode });
     return offlineResp;
   }
 
-  emit({ type: 'status', step: 'thinking', label: 'Analisando sua pergunta...' });
+  emit({
+    type: 'status',
+    step: 'thinking',
+    label:
+      effectiveMode === 'avancada'
+        ? 'Preparando análise avançada...'
+        : 'Analisando sua pergunta...',
+  });
 
   const defaultModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const candidateModels = Array.from(
@@ -1091,12 +1572,13 @@ export async function askCopilotStream(
   );
 
   // Janela enxuta de histórico (últimos 6 turnos) para boa continuidade sem estourar TPM gratuito
+  const historySliceLimit = effectiveMode === 'avancada' ? 900 : 600;
   const recentHistory = (history || [])
     .slice(-6)
     .filter((h) => h.content && (h.role === 'user' || h.role === 'assistant' || h.role === 'model'))
     .map((h) => ({
       role: h.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: h.content.slice(0, 600) }],
+      parts: [{ text: h.content.slice(0, historySliceLimit) }],
     }));
 
   const initialContents = [
@@ -1107,21 +1589,34 @@ export async function askCopilotStream(
     },
   ];
 
-  const systemInstruction = getSystemInstruction(company, userRole, vendedorId, perms);
-  const toolsConfig = buildToolsConfig(company, userRole, perms);
+  const schemaContext: SchemaContextResult | undefined =
+    effectiveMode === 'avancada'
+      ? buildSchemaContextForRole(company, perms, userRole)
+      : undefined;
+  const systemInstruction = getSystemInstruction(
+    company,
+    userRole,
+    vendedorId,
+    perms,
+    effectiveMode,
+    canUseAdvancedMode,
+    schemaContext?.schemaPrompt
+  );
+  const toolsConfig = buildToolsConfig(company, userRole, perms, effectiveMode);
 
   for (const model of candidateModels) {
     let emittedAnyDelta = false;
 
     try {
-      console.log(`[Copilot] Consultando Gemini (${model})...`);
+      console.log(`[Copilot] Consultando Gemini (${model}) [modo=${effectiveMode}]...`);
 
       let currentContents: any[] = [...initialContents];
       let tableData: any[] | undefined = undefined;
       const collectedBlocks: ChatContentBlock[] = [];
       const toolsUsed: string[] = [];
       const toolOutputs = new Map<string, any[]>();
-      const MAX_TOOL_TURNS = 3;
+      const MAX_TOOL_TURNS = effectiveMode === 'avancada' ? 6 : 4;
+      const queryTimeoutMs = effectiveMode === 'avancada' ? 15000 : 10000;
       let finalText = '';
 
       for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
@@ -1132,6 +1627,7 @@ export async function askCopilotStream(
           contents: currentContents as any,
           config: {
             systemInstruction,
+            temperature: 0,
             tools: isLastAllowedTurn ? undefined : (toolsConfig as any),
           },
         });
@@ -1148,8 +1644,8 @@ export async function askCopilotStream(
               functionCalls.push(part);
             } else if (part.text && !part.thought) {
               turnText += part.text;
-              // Só transmite delta em tempo real se este turno não tiver functionCall pendente
-              if (functionCalls.length === 0) {
+              // Streaming direto apenas no último turno (sem tools), evitando vazamento de texto pré-tool
+              if (isLastAllowedTurn) {
                 emittedAnyDelta = true;
                 emit({ type: 'delta', text: part.text });
               }
@@ -1157,9 +1653,13 @@ export async function askCopilotStream(
           }
         }
 
-        // Sem chamadas de ferramentas: finaliza com o texto transmitido
+        // Sem chamadas de ferramentas: emite texto bufferizado (se ainda não emitido) e finaliza
         if (functionCalls.length === 0) {
           finalText = turnText;
+          if (!isLastAllowedTurn && turnText) {
+            emittedAnyDelta = true;
+            emit({ type: 'delta', text: turnText });
+          }
           break;
         }
 
@@ -1263,41 +1763,110 @@ export async function askCopilotStream(
             if (!args.tiposDocumento && company?.businessRules?.financeiro?.tiposDocumento) {
               args.tiposDocumento = company.businessRules.financeiro.tiposDocumento;
             }
-            if (args.excluirPrevisao === undefined && company?.businessRules?.financeiro?.ignorarPrevisoes !== undefined) {
+            if (
+              args.excluirPrevisao === undefined &&
+              company?.businessRules?.financeiro?.ignorarPrevisoes !== undefined
+            ) {
               args.excluirPrevisao = company.businessRules.financeiro.ignorarPrevisoes;
+            }
+          } else if (toolName === 'consultar_extratos_formas_pagamento') {
+            const canSeeCaixa =
+              !isVendedor &&
+              perms.ver_caixa !== false &&
+              company?.businessRules?.financeiro?.exibirRecebimentos !== false;
+            if (!canSeeCaixa) {
+              toolResultsParts.push({
+                functionResponse: {
+                  name: toolName,
+                  id: call.id,
+                  response: { error: 'Seu cargo não possui permissão para consultar extratos de caixa.' },
+                },
+              });
+              continue;
+            }
+
+            const reqOp = normalizeExtratosTipoOperacao(args.tipoOperacao);
+            if (perms.ver_financeiro_pagar === false && reqOp === 'saidas') {
+              toolResultsParts.push({
+                functionResponse: {
+                  name: toolName,
+                  id: call.id,
+                  response: {
+                    error:
+                      'Seu cargo não possui permissão para consultar saídas de caixa. Apenas entradas estão disponíveis.',
+                  },
+                },
+              });
+              continue;
+            }
+            args.tipoOperacao = perms.ver_financeiro_pagar === false ? 'entradas' : reqOp;
+            if (!args.codCaixa && company?.businessRules?.financeiro?.codCaixa?.trim()) {
+              args.codCaixa = company.businessRules.financeiro.codCaixa.trim();
             }
           } else if (toolName === 'consultar_itens' || toolName === 'consultar_posicao_estoque') {
             const itensCfg = company?.businessRules?.itens;
             args.tabelaSaldo = itensCfg?.exibirSaldoFisico === false ? 'saldo2' : 'saldo1';
           }
 
-          // Blindagem contra consultas SQL não limitadas
-          if (toolName === 'executar_consulta_leitura_segura' && args.sql) {
-            if (isVendedor) {
+          // Blindagem estrita do SQL livre (exclusivo do modo Análise Avançada + whitelist RBAC)
+          if (toolName === 'executar_consulta_leitura_segura') {
+            if (effectiveMode !== 'avancada' || !schemaContext) {
               toolResultsParts.push({
                 functionResponse: {
                   name: toolName,
                   id: call.id,
-                  response: { error: 'Consulta livre não permitida para este cargo.' },
+                  response: {
+                    error:
+                      'Consultas analíticas livres estão disponíveis apenas no modo Análise Avançada para cargos autorizados.',
+                  },
                 },
               });
               continue;
             }
-            let sql = String(args.sql).trim();
-            if (/^select\s+/i.test(sql) && !/first\s+\d+/i.test(sql) && !/rows\s+\d+/i.test(sql)) {
-              sql = sql.replace(/^select\s+/i, 'SELECT FIRST 8 ');
-              args.sql = sql;
+
+            const validation = validateSafeAnalyticalSql(String(args.sql || ''), {
+              allowedTables: schemaContext.allowedTables,
+              requireReceberOnlyOnFlan: schemaContext.requireReceberOnlyOnFlan,
+              requireEntradasOnlyOnExtrato: schemaContext.requireEntradasOnlyOnExtrato,
+              allowCostColumns: schemaContext.allowCostColumns,
+              allowPurchaseMovements: schemaContext.allowPurchaseMovements,
+              maxRows: 30,
+              maxAllowedRows: 50,
+            });
+
+            if (!validation.valid || !validation.sql) {
+              toolResultsParts.push({
+                functionResponse: {
+                  name: toolName,
+                  id: call.id,
+                  response: { error: validation.error || 'Consulta SQL bloqueada por segurança.' },
+                },
+              });
+              continue;
             }
+
+            args.sql = validation.sql;
+            args.allowedTables = schemaContext.allowedTables;
+            args.allowCostColumns = schemaContext.allowCostColumns;
+            args.timeoutSeconds = 12;
           }
 
-          console.log(`[Gemini Copilot] (Turno ${turn + 1}) Invocando ferramenta: ${toolName}`, args);
+          console.log(
+            `[Gemini Copilot] (Turno ${turn + 1} | ${effectiveMode}) Invocando ferramenta: ${toolName}`,
+            args
+          );
 
           try {
-            const queryData = await manager.sendQuery(companyId, toolName, args, 10000);
+            const queryData = await manager.sendQuery(companyId, toolName, args, queryTimeoutMs);
 
             if (Array.isArray(queryData) && queryData.length > 0) {
               toolOutputs.set(toolName, queryData);
-              const maxTableRows = toolName === 'consultar_vendas_por_mes' ? 12 : 8;
+              const maxTableRows =
+                toolName === 'consultar_vendas_por_mes'
+                  ? 12
+                  : toolName === 'executar_consulta_leitura_segura'
+                    ? 20
+                    : 8;
               if (!tableData) {
                 tableData = queryData.slice(0, maxTableRows);
               }
@@ -1307,14 +1876,56 @@ export async function askCopilotStream(
               }
             }
 
-            const maxAiRows = toolName === 'consultar_vendas_por_mes' ? 12 : 6;
-            const sanitized = sanitizeToolOutput(queryData, maxAiRows);
+            let envelopeForModel: ToolOutputEnvelope;
+            if (toolName === 'consultar_extratos_formas_pagamento') {
+              const consolidado = args.consolidado !== false;
+              const tipoOp = normalizeExtratosTipoOperacao(args.tipoOperacao);
+              const normalized = normalizeExtratosForCopilot(queryData, tipoOp, consolidado);
+              if (Array.isArray(normalized)) {
+                envelopeForModel = formatToolOutputForModel(normalized, 8);
+              } else {
+                const totalFormas = normalized.formas.length;
+                const formasLimitadas = normalized.formas.slice(0, 10);
+                envelopeForModel =
+                  totalFormas === 0
+                    ? {
+                        totalRegistros: 0,
+                        exibindo: 0,
+                        truncado: false,
+                        aviso:
+                          'Nenhum lançamento de caixa encontrado para os filtros informados. Informe claramente que não houve movimentações no período.',
+                        dados: normalized,
+                      }
+                    : {
+                        totalRegistros: totalFormas,
+                        exibindo: formasLimitadas.length,
+                        truncado: totalFormas > formasLimitadas.length,
+                        ...(totalFormas > formasLimitadas.length
+                          ? {
+                              aviso: `Os totais gerais (totalEntradas, totalSaidas, saldoLiquido) consideram todas as ${totalFormas} formas; a lista detalhada exibe as ${formasLimitadas.length} principais.`,
+                            }
+                          : {}),
+                        dados: {
+                          ...normalized,
+                          formas: formasLimitadas,
+                        },
+                      };
+              }
+            } else {
+              const maxAiRows =
+                toolName === 'consultar_vendas_por_mes'
+                  ? 12
+                  : toolName === 'executar_consulta_leitura_segura'
+                    ? 30
+                    : 6;
+              envelopeForModel = formatToolOutputForModel(queryData, maxAiRows);
+            }
 
             toolResultsParts.push({
               functionResponse: {
                 name: toolName,
                 id: call.id,
-                response: { output: sanitized },
+                response: { output: envelopeForModel },
               },
             });
           } catch (err: any) {
@@ -1352,12 +1963,15 @@ export async function askCopilotStream(
                 role: 'user',
                 parts: [
                   {
-                    text: 'Com base nos dados obtidos acima, forneça a resposta executiva direta (padrão BLUF) ao usuário.',
+                    text: 'Com base exclusivamente nos dados obtidos acima (sem inventar nada), forneça a resposta executiva direta (padrão BLUF) ao usuário.',
                   },
                 ],
               },
             ] as any,
-            config: { systemInstruction },
+            config: {
+              systemInstruction,
+              temperature: 0,
+            },
           });
           for await (const chunk of recoveryStream) {
             const parts = chunk.candidates?.[0]?.content?.parts || [];
@@ -1383,12 +1997,19 @@ export async function askCopilotStream(
         emit({ type: 'blocks', blocks: finalBlocks, tableData });
       }
 
-      const suggestedQuestions = buildContextualSuggestions(toolsUsed, toolOutputs, company, userRole, perms);
+      const suggestedQuestions = buildContextualSuggestions(
+        toolsUsed,
+        toolOutputs,
+        company,
+        userRole,
+        perms
+      );
       emit({ type: 'suggestions', suggestedQuestions });
-      emit({ type: 'done', toolsUsed });
+      emit({ type: 'done', toolsUsed, mode: effectiveMode });
 
       const finalResult: CopilotResponse = {
         role: 'assistant',
+        mode: effectiveMode,
         content: finalText.trim() || 'Dados consultados com sucesso no sistema.',
         tableData,
         blocks: finalBlocks.length > 0 ? finalBlocks : undefined,
@@ -1418,6 +2039,7 @@ export async function askCopilotStream(
       if (isRateLimit && model === candidateModels[candidateModels.length - 1]) {
         const rateLimitResp: CopilotResponse = {
           role: 'assistant',
+          mode: effectiveMode,
           content:
             '**Limite temporário de consultas atingido**\n\nO limite do plano gratuito da IA foi atingido no momento. Aguarde alguns segundos e tente enviar sua pergunta novamente.',
           suggestedQuestions: [
@@ -1429,7 +2051,7 @@ export async function askCopilotStream(
         };
         emit({ type: 'delta', text: rateLimitResp.content });
         emit({ type: 'suggestions', suggestedQuestions: rateLimitResp.suggestedQuestions || [] });
-        emit({ type: 'done', toolsUsed: [] });
+        emit({ type: 'done', toolsUsed: [], mode: effectiveMode });
         return rateLimitResp;
       }
 
@@ -1441,11 +2063,12 @@ export async function askCopilotStream(
 
   const genericResp: CopilotResponse = {
     role: 'assistant',
+    mode: effectiveMode,
     content: 'Não foi possível processar a consulta no momento.',
     toolsUsed: [],
   };
   emit({ type: 'delta', text: genericResp.content });
-  emit({ type: 'done', toolsUsed: [] });
+  emit({ type: 'done', toolsUsed: [], mode: effectiveMode });
   return genericResp;
 }
 
@@ -1454,7 +2077,8 @@ export async function askCopilot(
   companyId: string = 'empresa-piloto-001',
   history?: ChatHistoryItem[],
   userRole?: string,
-  vendedorId?: string
+  vendedorId?: string,
+  mode: CopilotMode = 'direta'
 ): Promise<CopilotResponse> {
-  return askCopilotStream(userMessage, companyId, history, userRole, vendedorId);
+  return askCopilotStream(userMessage, companyId, history, userRole, vendedorId, undefined, mode);
 }

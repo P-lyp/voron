@@ -63,6 +63,7 @@ export const DEFAULT_BUSINESS_RULES: BusinessRules = {
     ],
     rateLimitEnabled: true,
     rateLimitPerMinute: 20,
+    permitirModoAvancado: true,
   },
   visao_geral: {
     cards: DEFAULT_DASHBOARD_CARDS,
@@ -107,6 +108,7 @@ export function normalizeBusinessRules(rules?: any): BusinessRules {
       ...(rules.copilot || {}),
       rateLimitEnabled: rules.copilot?.rateLimitEnabled !== undefined ? Boolean(rules.copilot.rateLimitEnabled) : true,
       rateLimitPerMinute: Number(rules.copilot?.rateLimitPerMinute) || 20,
+      permitirModoAvancado: rules.copilot?.permitirModoAvancado !== undefined ? Boolean(rules.copilot.permitirModoAvancado) : true,
     },
     visao_geral: {
       cards: Array.isArray(rules.visao_geral?.cards) && rules.visao_geral.cards.length > 0

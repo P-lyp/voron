@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChatMessageDTO } from '@ai-db/shared';
-import { Check, Copy, Loader2 } from 'lucide-react';
+import { Check, Copy, Loader2, Sparkles } from 'lucide-react';
 import { VoronLogo } from '../VoronLogo.js';
 import { ChatRichBlocks } from './ChatRichBlocks.js';
 
@@ -160,7 +160,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
         )}
 
         {!isStreaming && message.content && (
-          <div className="mt-1.5 flex items-center">
+          <div className="mt-1.5 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={handleCopy}
@@ -179,6 +179,13 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
                 </>
               )}
             </button>
+
+            {message.mode === 'avancada' && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0f3928]/70 select-none">
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>Análise avançada</span>
+              </span>
+            )}
           </div>
         )}
       </div>

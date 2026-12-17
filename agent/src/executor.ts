@@ -126,8 +126,17 @@ const BRIDGE_SCRIPT = resolveBridgeScript();
 export async function executeTool(request: QueryRequestEnvelope): Promise<QueryResponseEnvelope> {
   const startTime = Date.now();
   const pythonBin = resolvePythonExecutable();
+  const timeoutMs = Math.min(Math.max(Number(request.timeoutMs) || 15000, 2000), 30000);
   
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (response: QueryResponseEnvelope) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      resolve(response);
+    };
+
     const pythonProcess = spawn(pythonBin, [BRIDGE_SCRIPT], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -137,6 +146,27 @@ export async function executeTool(request: QueryRequestEnvelope): Promise<QueryR
         PYTHONUTF8: '1',
       },
     });
+
+    const killTimer = setTimeout(() => {
+      const elapsed = Date.now() - startTime;
+      try {
+        pythonProcess.kill();
+      } catch {}
+      setTimeout(() => {
+        try {
+          if (!pythonProcess.killed) {
+            pythonProcess.kill('SIGKILL');
+          }
+        } catch {}
+      }, 500);
+      finish({
+        correlationId: request.correlationId,
+        type: 'QUERY_RESPONSE',
+        success: false,
+        executionTimeMs: elapsed,
+        error: `Tempo limite esgotado (${timeoutMs}ms) ao executar consulta no Firebird.`,
+      });
+    }, timeoutMs);
 
     let stdoutData = '';
     let stderrData = '';
@@ -152,7 +182,7 @@ export async function executeTool(request: QueryRequestEnvelope): Promise<QueryR
     pythonProcess.on('close', (code) => {
       const elapsed = Date.now() - startTime;
       if (code !== 0 || !stdoutData.trim()) {
-        resolve({
+        finish({
           correlationId: request.correlationId,
           type: 'QUERY_RESPONSE',
           success: false,
@@ -165,7 +195,7 @@ export async function executeTool(request: QueryRequestEnvelope): Promise<QueryR
       try {
         const parsed = JSON.parse(stdoutData.trim());
         const errMsg = parsed.error || (parsed.success === false ? parsed.message : undefined);
-        resolve({
+        finish({
           correlationId: request.correlationId,
           type: 'QUERY_RESPONSE',
           success: parsed.success ?? true,
@@ -176,7 +206,7 @@ export async function executeTool(request: QueryRequestEnvelope): Promise<QueryR
           existingClient: parsed.existingClient,
         } as any);
       } catch (err: any) {
-        resolve({
+        finish({
           correlationId: request.correlationId,
           type: 'QUERY_RESPONSE',
           success: false,
@@ -187,7 +217,7 @@ export async function executeTool(request: QueryRequestEnvelope): Promise<QueryR
     });
 
     pythonProcess.on('error', (err) => {
-      resolve({
+      finish({
         correlationId: request.correlationId,
         type: 'QUERY_RESPONSE',
         success: false,
@@ -196,10 +226,11 @@ export async function executeTool(request: QueryRequestEnvelope): Promise<QueryR
       });
     });
 
-    // Envia o envelope JSON via stdin
+    // Envia o envelope JSON via stdin incluindo timeoutMs para enforcement no Firebird
     const inputPayload = JSON.stringify({
       toolName: request.toolName,
       params: request.params || {},
+      timeoutMs,
     });
 
     pythonProcess.stdin.write(inputPayload, 'utf-8');

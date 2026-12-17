@@ -572,7 +572,11 @@ export const App: React.FC = () => {
                   companyId={effectiveCompanyId}
                   companyName={resolvedCompanyName}
                   userName={profile?.fullName}
-                  userRole={profile?.role || 'diretor'}
+                  userRole={profile?.role || (isAdmin ? 'admin' : 'diretor')}
+                  canUseAdvancedMode={
+                    (profile?.role || (isAdmin ? 'admin' : 'diretor')) !== 'vendedor' &&
+                    company?.businessRules?.copilot?.permitirModoAvancado !== false
+                  }
                   isPrivacyMode={isPrivacyMode}
                   hasAutoCadastro={Boolean(company?.businessRules?.cadastro_clientes?.habilitado)}
                   resetSignal={chatResetSignal}

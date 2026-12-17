@@ -2,6 +2,8 @@
 // Contratos de Comunicação e Tipagens Comuns
 // ==========================================
 
+export type CopilotMode = 'direta' | 'avancada';
+
 export type ToolName =
   | 'consultar_resumo_vendas'
   | 'consultar_vendas_por_mes'
@@ -19,7 +21,7 @@ export type ToolName =
   | 'consultar_formas_pagamento_erp'
   | 'consultar_caixas_erp'
   | 'consultar_tipos_documento_erp'
-  | 'consultar_recebimentos_formas_pagamento'
+  | 'consultar_extratos_formas_pagamento'
   | 'executar_consulta_leitura_segura';
 
 // DTO de Consulta Direta de Itens do ERP
@@ -327,6 +329,7 @@ export interface ChatMessageDTO {
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  mode?: CopilotMode;
   tableData?: Array<Record<string, any>>;
   blocks?: ChatContentBlock[];
   suggestedQuestions?: string[];
@@ -357,6 +360,7 @@ export type ChatStreamEvent =
   | {
       type: 'done';
       toolsUsed: string[];
+      mode?: CopilotMode;
     }
   | {
       type: 'error';
@@ -466,7 +470,9 @@ export interface BusinessRules {
     sugestoesPerguntas: string[];
     rateLimitEnabled?: boolean;
     rateLimitPerMinute?: number;
+    permitirModoAvancado?: boolean;
   };
+  timezone?: string;
   visao_geral?: VisaoGeralConfig;
   itens?: ItensConfig;
   cadastro_clientes?: CadastroClientesConfig;

@@ -286,7 +286,7 @@ dashboardRouter.get('/overview', async (req: Request, res: Response) => {
         : Promise.resolve([]),
 
       financeiroAtivo && exibirRecebimentos && podeVerCaixa
-        ? manager.sendQuery(companyId, 'consultar_recebimentos_formas_pagamento', {
+        ? manager.sendQuery(companyId, 'consultar_extratos_formas_pagamento', {
             period,
             dataInicio,
             dataFim,
@@ -728,7 +728,7 @@ dashboardRouter.get('/details', async (req: Request, res: Response) => {
       const codCaixaConfig = company.businessRules?.financeiro?.codCaixa?.trim() || undefined;
       const nomeCaixaConfig = company.businessRules?.financeiro?.nomeCaixa?.trim() || undefined;
 
-      const rows = await manager.sendQuery(companyId, 'consultar_recebimentos_formas_pagamento', {
+      const rows = await manager.sendQuery(companyId, 'consultar_extratos_formas_pagamento', {
         period,
         dataInicio,
         dataFim,

@@ -3,12 +3,12 @@ import { askCopilot, askCopilotStream } from '../ai/copilot.js';
 import { chatRateLimiter } from '../middleware/rateLimiter.js';
 import { CompanyService } from '../services/companyService.js';
 import { authenticateToken, requireCompanyAccess } from '../middleware/authMiddleware.js';
-import { ChatStreamEvent } from '@ai-db/shared';
+import { ChatStreamEvent, CopilotMode } from '@ai-db/shared';
 
 export const chatRouter = Router();
 
 function resolveChatContext(req: Request) {
-  const { message, companyId, history } = req.body;
+  const { message, companyId, history, mode } = req.body;
   const targetCompany =
     companyId || req.user?.companyId || process.env.DEFAULT_COMPANY_ID || 'empresa-piloto-001';
 
@@ -16,6 +16,8 @@ function resolveChatContext(req: Request) {
   const isAdmin = req.user?.role === 'admin' || req.user?.email === 'felipealves13tga@hotmail.com';
   const effectiveRole = isAdmin ? req.body.userRole || 'diretor' : req.user?.role;
   const effectiveVendedorId = isAdmin ? req.body.vendedorId : req.user?.erpVendedorId || undefined;
+  const requestedMode: CopilotMode = mode === 'avancada' ? 'avancada' : 'direta';
+  const effectiveMode: CopilotMode = effectiveRole === 'vendedor' ? 'direta' : requestedMode;
 
   return {
     message,
@@ -23,6 +25,7 @@ function resolveChatContext(req: Request) {
     targetCompany,
     effectiveRole,
     effectiveVendedorId,
+    effectiveMode,
   };
 }
 
@@ -33,7 +36,7 @@ chatRouter.post(
   requireCompanyAccess,
   chatRateLimiter.middleware(),
   async (req: Request, res: Response) => {
-    const { message, history, targetCompany, effectiveRole, effectiveVendedorId } =
+    const { message, history, targetCompany, effectiveRole, effectiveVendedorId, effectiveMode } =
       resolveChatContext(req);
 
     if (!message || typeof message !== 'string') {
@@ -56,7 +59,8 @@ chatRouter.post(
         targetCompany,
         history,
         effectiveRole,
-        effectiveVendedorId
+        effectiveVendedorId,
+        effectiveMode
       );
       return res.json(response);
     } catch (err: any) {
@@ -73,7 +77,7 @@ chatRouter.post(
   requireCompanyAccess,
   chatRateLimiter.middleware(),
   async (req: Request, res: Response) => {
-    const { message, history, targetCompany, effectiveRole, effectiveVendedorId } =
+    const { message, history, targetCompany, effectiveRole, effectiveVendedorId, effectiveMode } =
       resolveChatContext(req);
 
     if (!message || typeof message !== 'string') {
@@ -114,7 +118,8 @@ chatRouter.post(
         history,
         effectiveRole,
         effectiveVendedorId,
-        writeEvent
+        writeEvent,
+        effectiveMode
       );
     } catch (err: any) {
       console.error('[Chat Stream] Erro durante streaming:', err.message);

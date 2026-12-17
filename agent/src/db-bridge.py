@@ -7,7 +7,13 @@ from datetime import datetime, date, timedelta
 import calendar
 from decimal import Decimal
 import unicodedata
-from firebird.driver import connect
+from firebird.driver import connect, tpb, Isolation, TraAccessMode
+
+READ_ONLY_TPB = tpb(
+    Isolation.READ_COMMITTED_READ_CONSISTENCY,
+    lock_timeout=5,
+    access_mode=TraAccessMode.READ,
+)
 
 # Reconfigura fluxos de E/S padrão para UTF-8 de forma segura no Windows
 if hasattr(sys.stdin, 'reconfigure'):
@@ -102,12 +108,21 @@ class CustomEncoder(json.JSONEncoder):
             return float(obj)
         return super().default(obj)
 
-def execute_query(sql, params=None):
+def execute_query(sql, params=None, timeout_seconds=12):
     start_time = time.time()
     try:
         clean_params = sanitize_params(params) if params is not None else None
         with connect(DSN, user=USER, password=PASSWORD, charset=CHARSET) as con:
+            # Transação estritamente READ ONLY no motor Firebird
+            con.main_transaction.default_tpb = READ_ONLY_TPB
+            con.begin(READ_ONLY_TPB)
             cur = con.cursor()
+            if timeout_seconds and int(timeout_seconds) > 0:
+                try:
+                    cur.execute(f"SET STATEMENT TIMEOUT {int(timeout_seconds)} SECOND")
+                except Exception:
+                    # Fallback silencioso caso a instância do Firebird não suporte statement timeout
+                    pass
             if clean_params:
                 cur.execute(sql, clean_params)
             else:
@@ -141,6 +156,173 @@ def execute_query(sql, params=None):
             "error": str(e),
             "executionTimeMs": int((time.time() - start_time) * 1000)
         }
+
+
+def strip_sql_literals(sql):
+    """Remove literais entre aspas simples para evitar falsos positivos em análises léxicas."""
+    return re.sub(r"'(?:''|[^'])*'", "''", sql)
+
+
+def extract_sql_table_names(sql):
+    """
+    Extrai os nomes de tabelas referenciadas em cláusulas FROM e JOIN de uma consulta SELECT,
+    ignorando usos legítimos de FROM dentro de EXTRACT(... FROM ...), TRIM(... FROM ...) e SUBSTRING(... FROM ...).
+    """
+    cleaned = strip_sql_literals(sql).upper()
+    # Neutraliza FROM dentro de funções SQL padrão do Firebird
+    cleaned = re.sub(
+        r"\bEXTRACT\s*\(\s*(?:YEAR|MONTH|DAY|WEEKDAY|YEARDAY|HOUR|MINUTE|SECOND|MILLISECOND|WEEK)\s+FROM\b",
+        "EXTRACT(PART IN_FUNC",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"\b(TRIM|SUBSTRING)\s*\(([^()]*?)\bFROM\b",
+        r"\1(\2 IN_FUNC",
+        cleaned,
+    )
+
+    tables = set()
+
+    # 1. Tabelas em cláusulas JOIN
+    for match in re.finditer(r'\bJOIN\s+("?[A-Z0-9_$]+"?|\()', cleaned):
+        token = match.group(1).strip('"')
+        if token != "(":
+            tables.add(token)
+
+    # 2. Tabelas em cláusulas FROM (suportando subqueries derivadas e vírgula-join: FROM (SELECT ...) s, T2 b WHERE ...)
+    top_level_stop = re.compile(
+        r"^(?:WHERE|GROUP|ORDER|HAVING|PLAN|ROWS|UNION|INNER|LEFT|RIGHT|FULL|CROSS|JOIN|NATURAL|ON|FETCH|OFFSET)\b"
+    )
+    for match in re.finditer(r"\bFROM\s+", cleaned):
+        rest = cleaned[match.end():]
+        items = []
+        current = []
+        depth = 0
+        for idx, ch in enumerate(rest):
+            if ch == "(":
+                depth += 1
+                current.append(ch)
+                continue
+            if ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+                current.append(ch)
+                continue
+            if depth == 0:
+                if ch == ",":
+                    items.append("".join(current))
+                    current = []
+                    continue
+                prev_ch = " " if idx == 0 else rest[idx - 1]
+                if not re.match(r"[A-Z0-9_$]", prev_ch) and top_level_stop.match(rest[idx:]):
+                    break
+            current.append(ch)
+        if "".join(current).strip():
+            items.append("".join(current))
+
+        for raw_part in items:
+            part_str = raw_part.strip()
+            if not part_str or part_str.startswith("("):
+                continue
+            ident_match = re.match(r'^"?([A-Z0-9_$]+)"?', part_str)
+            if ident_match:
+                tables.add(ident_match.group(1))
+
+    return tables
+
+
+def has_select_wildcard(upper_no_literals):
+    """Detecta SELECT * ou alias.* preservando COUNT(*) e multiplicação aritmética."""
+    without_count_star = re.sub(r"\bCOUNT\s*\(\s*\*\s*\)", "COUNT(1)", upper_no_literals)
+    if re.search(r"\.\s*\*", without_count_star):
+        return True
+    if re.search(
+        r"(?:\bSELECT(?:\s+FIRST\s+\d+)?(?:\s+SKIP\s+\d+)?(?:\s+DISTINCT)?|,)\s*\*(?:\s*,|\s+FROM\b)",
+        without_count_star,
+    ):
+        return True
+    return False
+
+
+def validate_safe_read_sql(raw_sql, allowed_tables=None, allow_cost_columns=True):
+    """Valida estritamente consultas SELECT somente leitura (blindagem SQL + whitelist + RBAC)."""
+    sql = str(raw_sql or "").strip()
+    if not sql:
+        return False, "Comando SQL vazio."
+
+    # 1. Bloqueio de comentários SQL (impede evasão de filtros/regras)
+    if "--" in sql or "/*" in sql or "*/" in sql:
+        return False, "Comentários SQL (-- ou /* */) não são permitidos por segurança."
+
+    # 2. Impede múltiplos comandos separados por ponto e vírgula
+    clean_check = sql.rstrip(";").strip()
+    stripped_no_literals = strip_sql_literals(clean_check)
+    if ";" in stripped_no_literals:
+        return False, "Múltiplos comandos SQL não são permitidos por segurança."
+
+    upper_sql = stripped_no_literals.upper()
+
+    # 3. Deve ser estritamente uma consulta SELECT
+    if not re.match(r"^\s*SELECT\b", upper_sql):
+        return False, "Apenas comandos de leitura SELECT são permitidos."
+
+    # 4. Bloqueio de SELECT * / alias.* (preservando COUNT(*))
+    if has_select_wildcard(upper_sql):
+        return False, "Use colunas explícitas no SELECT (SELECT * e alias.* não são permitidos por segurança)."
+
+    # 5. Validação estrita anti-mutação, DDL e comandos de sessão
+    forbidden_keywords = [
+        "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "RECREATE",
+        "EXECUTE", "GRANT", "REVOKE", "INTO", "MERGE", "SET", "COMMIT",
+        "ROLLBACK", "SAVEPOINT", "DECLARE", "COMMENT"
+    ]
+    for word in forbidden_keywords:
+        if re.search(r"\b" + re.escape(word) + r"\b", upper_sql):
+            return False, f"Comando '{word}' não permitido em modo de consulta segura."
+
+    # 6. Bloqueio absoluto de credenciais, segredos de API/PIX/NF-e/liberação, salários, usuários e monitoramento
+    sensitive_patterns = [
+        r"\bSENHA[A-Z0-9_]*\b", r"\bPASSWORD[A-Z0-9_]*\b", r"\bLOGIN[A-Z0-9_]*\b",
+        r"\bUSUARIO\b", r"\bUSUARIOS\b", r"\bGUSUARIO\b", r"\bGUSUARIOS\b",
+        r"\bPERMISSAO\b", r"\bPERMISSOES\b",
+        r"\bRDB\$[A-Z0-9_]+\b", r"\bSEC\$[A-Z0-9_]+\b", r"\bMON\$[A-Z0-9_]+\b",
+        r"\bCHAVEBASIC\b", r"\bCHAVEDEVELOPER_KEY\b", r"\bCHAVEDIGITAL\b",
+        r"\bAPICLIENT_ID\b", r"\bAPICLIENT_SECRET\b", r"\b[A-Z0-9_]*APIKEY\b",
+        r"\bTOKEN[A-Z0-9_]*\b", r"\b(?:NUMERO|CODIGO)TOKEN\b",
+        r"\bCERTIFICADOPFX\b", r"\bAPICERTIFICADO[A-Z0-9_]*\b", r"\bNUMSERCERTIFICADO\b",
+        r"\bUSERNAME[A-Z0-9_]*\b", r"\bUSUARIO(?:POSCONTROLE|APIBRASIL|SCANNTECH)\b",
+        r"\bSALARIO\b", r"\bCARTEIRATRABALHO\b", r"\bNUMEROPIS\b", r"\bRESERVISTA\b",
+        r"\bRENDACONJUGE\b", r"\bCPFCONJUGE\b", r"\bRGCONJUGE\b",
+    ]
+    for pattern in sensitive_patterns:
+        if re.search(pattern, upper_sql):
+            return False, "Acesso a credenciais, segredos de API/certificados, dados de RH/salário, usuários ou monitoramento é estritamente proibido."
+
+    # 7. Bloqueio de colunas de custo/margem quando não autorizadas para o cargo
+    if allow_cost_columns is False:
+        cost_patterns = [
+            r"\bCUSTOMEDIO\b", r"\bCUSTOUNITARIO\b", r"\bULTPRECOCOMPRA\b",
+            r"\bCUSTOREPOSICAO[AB]?\b", r"\bCUSTOVARIAVEIS\b", r"\bCUSTOFIXO\b",
+            r"\bMARGEMBRUTALUCRO\d*\b", r"\bMARGEMLUCRO(?:FISC|FORNEC)?\b",
+            r"\bMARGEMMINIMA\b", r"\bPONTOEQUILIBRIO\b", r"\bPONTOEQ\b",
+            r"\bPORCACRESCUSTO\b", r"\bULTPRECO\b", r"\bVALORULTCOMPRA\b",
+        ]
+        for pattern in cost_patterns:
+            if re.search(pattern, upper_sql):
+                return False, "Colunas de custo ou margem de lucro não autorizadas para esta consulta."
+
+    # 8. Validação por whitelist de tabelas quando fornecida pelo backend (Copilot Avançado)
+    if isinstance(allowed_tables, list) and len(allowed_tables) > 0:
+        allowed_set = {str(t).strip().upper() for t in allowed_tables if str(t).strip()}
+        referenced = extract_sql_table_names(clean_check)
+        if not referenced:
+            return False, "A consulta precisa referenciar explicitamente uma tabela autorizada."
+        disallowed = sorted(t for t in referenced if t not in allowed_set)
+        if disallowed:
+            return False, f"Tabela(s) não autorizada(s) para esta consulta: {', '.join(disallowed)}."
+
+    return True, None
 
 def resolve_period_dates(params, is_financeiro=False):
     data_inicio = params.get("dataInicio")
@@ -560,12 +742,18 @@ def handle_tool(tool_name, params):
         conditions = []
         sql_params = []
 
-        # Regra de negócio: STATUSLAN = 'A' para títulos em aberto/pendentes
+        # Regra de negócio: STATUSLAN = 'A' para pendentes; quando todos, excluir sempre 'C' (Cancelado) e 'F' (Faturado/Substituído)
         if status:
             conditions.append("f.STATUSLAN = ?")
             sql_params.append(status)
         elif apenas_pendentes:
             conditions.append("f.STATUSLAN = 'A'")
+        else:
+            conditions.append("f.STATUSLAN NOT IN ('C', 'F')")
+
+        # Regra de negócio oficial TGA: excluir títulos inativos e duplicatas descontadas em banco
+        conditions.append("(f.INATIVO = 'F' OR f.INATIVO IS NULL)")
+        conditions.append("COALESCE(f.DESCONTADO, 'F') = 'F'")
 
         # Regra de negócio: TIPODOC <> 'PRE' (campo CODTDO no Firebird)
         if excluir_previsao:
@@ -712,19 +900,28 @@ def handle_tool(tool_name, params):
         """
         return execute_query(sql)
 
-    elif tool_name == "consultar_recebimentos_formas_pagamento":
+    elif tool_name == "consultar_extratos_formas_pagamento":
         data_inicio, data_fim = resolve_period_dates(params, is_financeiro=False)
         consolidado = params.get("consolidado", True)
         if isinstance(consolidado, str):
             consolidado = consolidado.lower() in ("true", "1", "s", "sim")
         cod_forma_filtro = params.get("codForma")
         cod_caixa_filtro = params.get("codCaixa")
+        tipo_operacao = str(params.get("tipoOperacao") or "todos").strip().lower()
 
         # Consulta na tabela FEXTRATO (entradas 'D', saídas 'S' e transferências 'T' no caixa)
+        # IMPORTANTE (validado contra relatório oficial TGA): NÃO filtrar DATAESTORNO IS NULL,
+        # pois o TGA grava DATAESTORNO em transferências legítimas de liquidação de cartão entre caixas.
         conditions = [
-            "(C.INATIVO IS NULL OR C.INATIVO = 'F')"
+            "(C.INATIVO IS NULL OR C.INATIVO = 'F')",
+            "E.DATACANCELAMENTO IS NULL",
         ]
         sql_params = []
+
+        if tipo_operacao in ("entradas", "entrada", "recebimentos", "recebimento", "d"):
+            conditions.append("TRIM(E.TIPO) = 'D' AND E.VALOR >= 0")
+        elif tipo_operacao in ("saidas", "saida", "pagamentos", "pagamento", "s"):
+            conditions.append("(TRIM(E.TIPO) <> 'D' OR E.VALOR < 0)")
 
         if cod_caixa_filtro and str(cod_caixa_filtro).strip():
             conditions.append("TRIM(E.CODCAIXA) = ?")
@@ -762,13 +959,15 @@ def handle_tool(tool_name, params):
                     TRIM(E.CODFORMA) AS CODFORMA,
                     COALESCE(TRIM(F.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
                     COUNT(E.IDEXTRATO) AS QTD_RECEBIMENTOS,
-                    COALESCE(SUM(E.VALOR), 0) AS TOTAL_RECEBIDO
+                    COUNT(E.IDEXTRATO) AS QTD_LANCAMENTOS,
+                    COALESCE(SUM(E.VALOR), 0) AS TOTAL_RECEBIDO,
+                    COALESCE(SUM(E.VALOR), 0) AS TOTAL_VALOR
                 FROM FEXTRATO E
                 LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
                 LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
                 {where_clause}
                 GROUP BY E.CODCAIXA, C.DESCRICAO, E.TIPO, E.CODFORMA, F.DESCRICAO
-                ORDER BY TOTAL_RECEBIDO DESC
+                ORDER BY ABS(COALESCE(SUM(E.VALOR), 0)) DESC
             """
             return execute_query(sql, sql_params if sql_params else None)
         else:
@@ -816,7 +1015,11 @@ def handle_tool(tool_name, params):
                 "executionTimeMs": 0
             }
 
-        conditions = ["(p.INATIVO IS NULL OR p.INATIVO <> 'T')"]
+        conditions = [
+            "(p.INATIVO IS NULL OR p.INATIVO <> 'T')",
+            "p.CODPRDPRINCIPAL IS NULL",
+            "(p.TIPO IS NULL OR p.TIPO = 'P')",
+        ]
         sql_params = []
 
         saldo_subquery = "(SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD)" if tabela_saldo == "saldo2" else "(SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD)"
@@ -1367,7 +1570,11 @@ def handle_tool(tool_name, params):
         col_saldo = "SALDOFISICO2" if tabela_saldo == "saldo2" else "SALDOFISICO1"
         saldo_expr = f"COALESCE((SELECT SUM(s.{col_saldo}) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0)"
 
-        conditions = ["(p.INATIVO IS NULL OR p.INATIVO <> 'T')"]
+        conditions = [
+            "(p.INATIVO IS NULL OR p.INATIVO <> 'T')",
+            "p.CODPRDPRINCIPAL IS NULL",
+            "(p.TIPO IS NULL OR p.TIPO = 'P')",
+        ]
         sql_params = []
 
         if busca:
@@ -1430,38 +1637,19 @@ def handle_tool(tool_name, params):
 
     elif tool_name == "executar_consulta_leitura_segura":
         raw_sql = params.get("sql", "").strip()
+        allowed_tables = params.get("allowedTables")
+        allow_cost_columns = params.get("allowCostColumns", True)
+        raw_timeout = params.get("timeoutSeconds")
+        try:
+            timeout_seconds = min(max(int(raw_timeout), 3), 20) if raw_timeout is not None else 12
+        except Exception:
+            timeout_seconds = 12
 
-        # 1. Impede múltiplos comandos separados por ponto e vírgula
-        clean_check = raw_sql.rstrip(';').strip()
-        if ';' in clean_check:
-            return {"success": False, "error": "Múltiplos comandos SQL não são permitidos por segurança."}
+        is_valid, err_msg = validate_safe_read_sql(raw_sql, allowed_tables, allow_cost_columns)
+        if not is_valid:
+            return {"success": False, "error": err_msg}
 
-        upper_sql = clean_check.upper()
-
-        # 2. Validação estrita anti-mutação e DDL
-        forbidden_keywords = [
-            "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", 
-            "EXECUTE", "GRANT", "REVOKE", "INTO", "MERGE"
-        ]
-        for word in forbidden_keywords:
-            if re.search(r'\b' + re.escape(word) + r'\b', upper_sql):
-                return {"success": False, "error": f"Comando '{word}' não permitido em modo de consulta segura."}
-
-        # 3. Bloqueio absoluto de tabelas de senhas, usuários do sistema e metadados de credenciais
-        sensitive_patterns = [
-            r'\bSENHA\b', r'\bSENHAS\b', r'\bPASSWORD\b', r'\bUSUARIO\b', r'\bUSUARIOS\b',
-            r'\bGUSUARIO\b', r'\bGUSUARIOS\b', r'\bPERMISSAO\b', r'\bPERMISSOES\b',
-            r'\bRDB\$USER\w*\b', r'\bSEC\$USER\w*\b', r'\bRDB\$ROLE\w*\b', r'\bRDB\$SECURITY\w*\b'
-        ]
-        for pattern in sensitive_patterns:
-            if re.search(pattern, upper_sql):
-                return {"success": False, "error": "Acesso a tabelas de credenciais, senhas e usuários é estritamente proibido."}
-
-        # 4. Deve ser estritamente uma consulta SELECT
-        if not re.match(r'^\s*SELECT\b', upper_sql):
-            return {"success": False, "error": "Apenas comandos de leitura SELECT são permitidos."}
-
-        return execute_query(raw_sql)
+        return execute_query(raw_sql.rstrip(";").strip(), timeout_seconds=timeout_seconds)
 
     else:
         return {"success": False, "error": f"Ferramenta desconhecida: {tool_name}"}
@@ -1483,7 +1671,12 @@ if __name__ == "__main__":
     try:
         req = json.loads(payload_str)
         action = req.get("toolName")
-        params = req.get("params", {})
+        params = req.get("params", {}) or {}
+        if req.get("timeoutMs") and "timeoutSeconds" not in params:
+            try:
+                params["timeoutSeconds"] = max(3, min(20, int((int(req["timeoutMs"]) - 1500) / 1000)))
+            except Exception:
+                pass
         result = handle_tool(action, params)
         print(json.dumps(result, cls=CustomEncoder, ensure_ascii=False))
     except Exception as e:

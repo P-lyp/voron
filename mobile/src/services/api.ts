@@ -5,6 +5,7 @@ import {
   DashboardDetailsResponseDTO,
   ChatMessageDTO,
   ChatStreamEvent,
+  CopilotMode,
   UserProfileDTO,
   CompanyDTO,
   CompanyInviteDTO,
@@ -160,14 +161,15 @@ export async function fetchItems(
 export async function sendChatMessage(
   message: string,
   companyId: string = 'empresa-piloto-001',
-  history?: Array<{ role: 'user' | 'assistant'; content: string }>
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>,
+  mode: CopilotMode = 'direta'
 ): Promise<Partial<ChatMessageDTO>> {
   const res = await authFetch(`${API_BASE}/chat/message`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ message, companyId, history }),
+    body: JSON.stringify({ message, companyId, history, mode }),
   });
 
   if (!res.ok) {
@@ -183,7 +185,8 @@ export async function streamChatMessage(
   companyId: string = 'empresa-piloto-001',
   history: Array<{ role: 'user' | 'assistant'; content: string }> | undefined,
   onEvent: (event: ChatStreamEvent) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  mode: CopilotMode = 'direta'
 ): Promise<void> {
   const res = await authFetch(`${API_BASE}/chat/stream`, {
     method: 'POST',
@@ -191,7 +194,7 @@ export async function streamChatMessage(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify({ message, companyId, history }),
+    body: JSON.stringify({ message, companyId, history, mode }),
     signal,
   });
 
@@ -201,7 +204,7 @@ export async function streamChatMessage(
   }
 
   if (!res.body) {
-    const fallback = await sendChatMessage(message, companyId, history);
+    const fallback = await sendChatMessage(message, companyId, history, mode);
     if (fallback.content) {
       onEvent({ type: 'delta', text: fallback.content });
     }
@@ -211,7 +214,7 @@ export async function streamChatMessage(
     if (fallback.suggestedQuestions && fallback.suggestedQuestions.length > 0) {
       onEvent({ type: 'suggestions', suggestedQuestions: fallback.suggestedQuestions });
     }
-    onEvent({ type: 'done', toolsUsed: fallback.toolsUsed || [] });
+    onEvent({ type: 'done', toolsUsed: fallback.toolsUsed || [], mode: fallback.mode || mode });
     return;
   }
 
