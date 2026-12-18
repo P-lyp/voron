@@ -307,12 +307,40 @@ export type ChatContentBlock =
       }>;
     }
   | {
+      type: 'record_list';
+      title: string;
+      subtitle?: string;
+      ranked?: boolean;
+      totalCount?: number;
+      items: Array<{
+        id?: string;
+        primary: string;
+        secondary?: string;
+        docCode?: string;
+        date?: string;
+        dateLabel?: string;
+        value: number;
+        valueFormat?: 'currency' | 'number';
+        valueTone?: 'default' | 'positive' | 'negative';
+        sharePercent?: number;
+        badge?: {
+          label: string;
+          tone: 'emerald' | 'amber' | 'rose' | 'neutral';
+        };
+      }>;
+      footer?: {
+        label: string;
+        value: number;
+        isCurrency?: boolean;
+      };
+    }
+  | {
       type: 'table';
       title?: string;
       columns: Array<{
         key: string;
         label: string;
-        format?: 'currency' | 'number' | 'date' | 'text';
+        format?: 'currency' | 'number' | 'percent' | 'date' | 'text';
       }>;
       rows: Array<Record<string, any>>;
     }
@@ -321,7 +349,157 @@ export type ChatContentBlock =
       companySlug: string;
       companyName: string;
       modo: 'direto' | 'pre_aprovacao';
+    }
+  | {
+      type: 'criteria_footer';
+      title?: string;
+      items: Array<{
+        label: string;
+        value: string;
+      }>;
+      meta?: {
+        queriesCount: number;
+        totalTimeMs: number;
+        truncated?: boolean;
+      };
     };
+
+export type AdvancedAnalysisCategoryId = 'lucro' | 'estoque' | 'comercial' | 'financeiro';
+
+export interface AdvancedAnalysisPreset {
+  id: string;
+  category: AdvancedAnalysisCategoryId;
+  title: string;
+  subtitle: string;
+  prompt: string;
+  promptManager?: string;
+  requiresCost?: boolean;
+  requiresPurchases?: boolean;
+  requiresReceber?: boolean;
+  requiresPagar?: boolean;
+  requiresCaixa?: boolean;
+}
+
+export const ADVANCED_ANALYSIS_CATEGORIES: Array<{
+  id: AdvancedAnalysisCategoryId;
+  label: string;
+}> = [
+  { id: 'lucro', label: 'Lucro & Margem' },
+  { id: 'estoque', label: 'Estoque & Compras' },
+  { id: 'comercial', label: 'Comercial' },
+  { id: 'financeiro', label: 'Financeiro' },
+];
+
+export const ADVANCED_ANALYSIS_PRESETS: AdvancedAnalysisPreset[] = [
+  {
+    id: 'custo_sem_reajuste',
+    category: 'lucro',
+    title: 'Custo subiu sem reajuste',
+    subtitle: 'Itens com alta de custo e preço de venda parado',
+    prompt:
+      'Quais produtos tiveram aumento de custo recente acima de 5% e ainda não tiveram o preço de venda reajustado?',
+    requiresCost: true,
+  },
+  {
+    id: 'falso_campeao',
+    category: 'lucro',
+    title: 'Falsos campeões de venda',
+    subtitle: 'Alto faturamento com margem abaixo da média',
+    prompt:
+      'Quais produtos mais faturaram nos últimos 90 dias, mas estão com margem bruta abaixo da média da loja?',
+    requiresCost: true,
+  },
+  {
+    id: 'desconto_lucro_vendedor',
+    category: 'lucro',
+    title: 'Desconto vs. lucro por vendedor',
+    subtitle: 'Vendas, devoluções, descontos e margem por vendedor',
+    prompt:
+      'Compare vendas, devoluções, descontos concedidos, lucro bruto e margem por vendedor nos últimos 90 dias.',
+    requiresCost: true,
+  },
+  {
+    id: 'indice_devolucoes',
+    category: 'estoque',
+    title: 'Índice de devoluções',
+    subtitle: 'Marcas e produtos com mais devoluções',
+    prompt:
+      'Qual o índice de devoluções por marca e por produto nos últimos 90 dias, comparando com as entradas líquidas de compra e o volume vendido?',
+    promptManager:
+      'Qual o índice de devoluções por marca e por produto nos últimos 90 dias em relação ao volume vendido?',
+  },
+  {
+    id: 'estoque_encalhado',
+    category: 'estoque',
+    title: 'Estoque encalhado',
+    subtitle: 'Capital parado há mais de 90 e 180 dias',
+    prompt:
+      'Qual o capital parado em estoque encalhado (sem venda há mais de 90 e 180 dias, excluindo compras recentes dos últimos 90 dias)?',
+    promptManager:
+      'Quais produtos estão com estoque encalhado (sem venda há mais de 90 e 180 dias) e qual o valor a preço de venda parado?',
+  },
+  {
+    id: 'risco_ruptura',
+    category: 'estoque',
+    title: 'Risco de ruptura',
+    subtitle: 'Itens de giro alto acabando em até 15 dias',
+    prompt:
+      'Quais produtos com giro recorrente nos últimos 60 dias estão em risco de ruptura (cobertura até 15 dias), zerados ou com saldo negativo?',
+  },
+  {
+    id: 'fornecedores_variacao',
+    category: 'estoque',
+    title: 'Fornecedores e variação de preço',
+    subtitle: 'Concentração de compras e diferença entre fornecedores',
+    prompt:
+      'Mostre a concentração de compras líquidas por fornecedor nos últimos 90 dias e os produtos com maior diferença de preço entre fornecedores nos últimos 12 meses.',
+    requiresCost: true,
+    requiresPurchases: true,
+  },
+  {
+    id: 'funil_orcamentos',
+    category: 'comercial',
+    title: 'Funil de orçamentos',
+    subtitle: 'Taxa de conversão e propostas esfriando',
+    prompt:
+      'Qual a taxa real de conversão de orçamentos em vendas por vendedor nos últimos 90 dias e quais os maiores orçamentos abertos esfriando?',
+  },
+  {
+    id: 'cesta_compras',
+    category: 'comercial',
+    title: 'Cesta de compras (cross-sell)',
+    subtitle: 'Produtos mais vendidos juntos no mesmo pedido',
+    prompt:
+      'Quais pares de produtos são mais vendidos juntos no mesmo pedido nos últimos 90 dias?',
+  },
+  {
+    id: 'mapa_calor_vendas',
+    category: 'comercial',
+    title: 'Mapa de calor da loja',
+    subtitle: 'Dias da semana e horários de pico',
+    prompt:
+      'Qual o mapa de calor das vendas por dia da semana (média por dia aberto) e faixa horária nos últimos 90 dias?',
+  },
+  {
+    id: 'aging_inadimplencia',
+    category: 'financeiro',
+    title: 'Inadimplência e pagadores crônicos',
+    subtitle: 'Faixas de atraso, alertas e atraso médio',
+    prompt:
+      'Mostre o aging list da inadimplência a receber por faixa de atraso, os maiores inadimplentes e os pagadores crônicos dos últimos 12 meses.',
+    requiresReceber: true,
+  },
+  {
+    id: 'ponte_faturamento_caixa',
+    category: 'financeiro',
+    title: 'Faturei X, cadê o dinheiro?',
+    subtitle: 'Ponte entre faturamento, caixa real e saídas',
+    prompt:
+      'Faça a ponte entre faturamento líquido, entradas e saídas reais do caixa (sem transferências internas), principais destinos dos pagamentos e títulos em aberto deste mês.',
+    requiresPagar: true,
+    requiresCaixa: true,
+  },
+];
 
 // Mensagens do Chat Copilot
 export interface ChatMessageDTO {
@@ -449,6 +627,9 @@ export interface BusinessRules {
   movimentos: {
     orcamento: string[];
     venda: string[];
+    devolucaoVenda?: string[];
+    compra?: string[];
+    devolucaoCompra?: string[];
   };
   financeiro: {
     moduloAtivo: 'RECEBER' | 'PAGAR' | 'AMBOS';

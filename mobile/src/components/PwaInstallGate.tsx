@@ -39,7 +39,9 @@ export const PwaInstallGate: React.FC<PwaInstallGateProps> = ({ children }) => {
     const isExemptRoute =
       pathname.startsWith('/admin') ||
       pathname.startsWith('/cadastro') ||
-      pathname.startsWith('/reset-password');
+      pathname.startsWith('/reset-password') ||
+      pathname === '/demo' ||
+      pathname.startsWith('/demo/');
 
     return isLocalhost || isExemptRoute;
   });

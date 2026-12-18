@@ -16,6 +16,7 @@ import { DashboardOverviewDTO, DashboardPeriod } from '@ai-db/shared';
 import { useAuth } from './context/useAuth.js';
 import { VoronLogo } from './components/VoronLogo.js';
 import { supabase } from './services/supabase.js';
+import { isDemoMode } from './demo/demoMode.js';
 
 // Lazy-loaded heavy and route-conditional screens (bundle-dynamic-imports)
 const DashboardScreen = lazy(() =>
@@ -165,6 +166,8 @@ export const App: React.FC = () => {
   const pendingPeriodSwitchRef = useRef(false);
   const dashboardAbortRef = useRef<AbortController | null>(null);
 
+  const isDemo = isDemoMode();
+
   const effectiveCompanyId =
     !isAdmin && company?.slug ? company.slug : company?.slug || selectedCompanyId;
 
@@ -172,13 +175,15 @@ export const App: React.FC = () => {
     if (company?.slug) {
       setSelectedCompanyId(company.slug);
       setCachedCompanyId(company.slug);
-      try {
-        localStorage.setItem('ai_db_selected_company', company.slug);
-      } catch {
-        // ignora em modo privado
+      if (!isDemo) {
+        try {
+          localStorage.setItem('ai_db_selected_company', company.slug);
+        } catch {
+          // ignora em modo privado
+        }
       }
     }
-  }, [company?.slug]);
+  }, [company?.slug, isDemo]);
 
   // Verificação leve de status do agente (para ProfileDrawer) sem sobrecarregar o banco com queries do dashboard
   useEffect(() => {
@@ -308,6 +313,10 @@ export const App: React.FC = () => {
 
   // Monitora fila de cadastros pendentes para badge na aba Explorar
   useEffect(() => {
+    if (isDemo) {
+      setPendingApprovalsCount(0);
+      return;
+    }
     if (user && (hasCompany || isAdmin)) {
       const checkPending = async () => {
         try {
@@ -319,7 +328,7 @@ export const App: React.FC = () => {
       const interval = setInterval(checkPending, 30000);
       return () => clearInterval(interval);
     }
-  }, [user, hasCompany, isAdmin, effectiveCompanyId]);
+  }, [user, hasCompany, isAdmin, effectiveCompanyId, isDemo]);
 
   // Monitora contagem de notificações não lidas em tempo real
   useEffect(() => {
@@ -328,6 +337,8 @@ export const App: React.FC = () => {
     fetchUnreadNotificationCount(effectiveCompanyId)
       .then(setUnreadNotificationsCount)
       .catch((err) => console.warn('[App] Falha ao buscar notificações não lidas:', err));
+
+    if (isDemo) return;
 
     const channel = supabase
       .channel(`realtime-badge-${effectiveCompanyId}`)
@@ -375,7 +386,7 @@ export const App: React.FC = () => {
         navigator.serviceWorker.removeEventListener('message', handlePushMessage);
       }
     };
-  }, [user, hasCompany, isAdmin, effectiveCompanyId]);
+  }, [user, hasCompany, isAdmin, effectiveCompanyId, isDemo]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -567,22 +578,31 @@ export const App: React.FC = () => {
             default="none"
           >
             <div className={isChatTab ? 'flex-1 min-h-0 h-full flex flex-col' : undefined}>
-              {activeTab === 'copilot' && (
-                <CopilotScreen
-                  companyId={effectiveCompanyId}
-                  companyName={resolvedCompanyName}
-                  userName={profile?.fullName}
-                  userRole={profile?.role || (isAdmin ? 'admin' : 'diretor')}
-                  canUseAdvancedMode={
-                    (profile?.role || (isAdmin ? 'admin' : 'diretor')) !== 'vendedor' &&
-                    company?.businessRules?.copilot?.permitirModoAvancado !== false
-                  }
-                  isPrivacyMode={isPrivacyMode}
-                  hasAutoCadastro={Boolean(company?.businessRules?.cadastro_clientes?.habilitado)}
-                  resetSignal={chatResetSignal}
-                  onHasMessagesChange={setHasChatMessages}
-                />
-              )}
+              {activeTab === 'copilot' && (() => {
+                const activeRole = profile?.role || (isAdmin ? 'admin' : 'diretor');
+                const activeRolePerms =
+                  activeRole === 'admin'
+                    ? company?.businessRules?.roles_permissions?.diretor
+                    : company?.businessRules?.roles_permissions?.[activeRole];
+                return (
+                  <CopilotScreen
+                    companyId={effectiveCompanyId}
+                    companyName={resolvedCompanyName}
+                    userName={profile?.fullName}
+                    userRole={activeRole}
+                    rolePermissions={activeRolePerms}
+                    canSeeCaixa={company?.businessRules?.financeiro?.exibirRecebimentos !== false}
+                    canUseAdvancedMode={
+                      activeRole !== 'vendedor' &&
+                      company?.businessRules?.copilot?.permitirModoAvancado !== false
+                    }
+                    isPrivacyMode={isPrivacyMode}
+                    hasAutoCadastro={Boolean(company?.businessRules?.cadastro_clientes?.habilitado)}
+                    resetSignal={chatResetSignal}
+                    onHasMessagesChange={setHasChatMessages}
+                  />
+                );
+              })()}
 
               {activeTab === 'dados' && (
                 <Suspense fallback={<DashboardSkeleton />}>

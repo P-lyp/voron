@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useAuth } from '../context/useAuth.js';
 import { useSwipeRightToClose } from '../utils/useSwipeDownToClose.js';
+import { isDemoMode } from '../demo/demoMode.js';
 import {
   X,
   Building2,
@@ -30,6 +31,7 @@ export const ProfileDrawer: React.FC<ProfileDrawerProps> = ({
   onOpenAdmin,
 }) => {
   const { user, profile, isAdmin, signOut } = useAuth();
+  const isDemo = isDemoMode();
 
   const triggerHaptic = () => {
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
@@ -236,7 +238,7 @@ export const ProfileDrawer: React.FC<ProfileDrawerProps> = ({
               <div className="flex items-center gap-2">
                 <Radio className="w-3.5 h-3.5 text-stone-400" />
                 <span className="text-[11px] font-medium text-stone-600">
-                  Voron Mobile App
+                  {isDemo ? 'Voron Demonstração' : 'Voron Mobile App'}
                 </span>
               </div>
               <span className="text-[10px] font-mono font-bold bg-white px-2 py-0.5 rounded-md border border-stone-200/60 text-stone-600">
@@ -254,7 +256,7 @@ export const ProfileDrawer: React.FC<ProfileDrawerProps> = ({
             className="w-full min-h-[48px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer border border-rose-200/60"
           >
             <LogOut className="w-4 h-4 stroke-[2]" />
-            <span>Sair da Conta</span>
+            <span>{isDemo ? 'Sair da Demonstração' : 'Sair da Conta'}</span>
           </button>
         </div>
       </div>

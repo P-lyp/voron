@@ -136,6 +136,7 @@ function getSystemInstruction(
   const moduloFin = company?.businessRules?.financeiro?.moduloAtivo || 'AMBOS';
   const autoCadastroAtivo = Boolean(company?.businessRules?.cadastro_clientes?.habilitado);
   const canSeePagar = perms?.ver_financeiro_pagar !== false;
+  const tomResposta = company?.businessRules?.copilot?.tomResposta === 'detalhado' ? 'detalhado' : 'bluf';
 
   let roleRestriction = '';
   if (userRole === 'vendedor' || perms?.copilot_escopo === 'individual') {
@@ -150,7 +151,8 @@ RESTRIÇÃO ESTRITA DE CARGO (VENDEDOR${vendedorId ? ` CÓDIGO ${vendedorId}` : 
     roleRestriction = `
 PERMISSÕES DO CARGO ATUAL (GERENTE):
 - Você pode consultar o faturamento geral da loja, metas, estoque, clientes e ranking da equipe.
-${!canSeePagar ? '- Contas a pagar e saídas de caixa estão desabilitados para este cargo; informe educadamente caso solicitado.\n' : ''}- Não detalhe dados confidenciais de pró-labore ou despesas administrativas sensíveis.
+- Colunas de custo, lucro bruto, margem de lucro e markup são restritas à diretoria/admin; se o gerente perguntar sobre margem, lucro bruto ou custos, informe educadamente essa restrição na resposta.
+${!canSeePagar ? '- Contas a pagar e saídas de caixa também estão desabilitados para este cargo; informe educadamente caso solicitado.\n' : ''}- Não detalhe dados confidenciais de pró-labore ou despesas administrativas sensíveis.
 `;
   }
 
@@ -161,16 +163,24 @@ ${!canSeePagar ? '- Contas a pagar e saídas de caixa estão desabilitados para 
     : '';
 
   const caixaInstruction = canSeePagar
-    ? `5. EXTRATOS DE CAIXA POR FORMA DE PAGAMENTO: Use "consultar_extratos_formas_pagamento" quando perguntarem quanto entrou (tipoOperacao='entradas'), quanto saiu do caixa (tipoOperacao='saidas') ou o resumo completo de entradas, saídas e saldo líquido (tipoOperacao='todos') em Pix, Cartão, Dinheiro, Boleto ou outras formas de pagamento.`
-    : `5. EXTRATOS DE CAIXA POR FORMA DE PAGAMENTO: Use "consultar_extratos_formas_pagamento" com tipoOperacao='entradas' quando perguntarem quanto entrou em Pix, Cartão, Dinheiro, Boleto ou formas de pagamento. Saídas de caixa não estão autorizadas para este cargo.`;
+    ? `5. EXTRATOS DE CAIXA POR FORMA DE PAGAMENTO: Use "consultar_extratos_formas_pagamento" quando perguntarem quanto entrou (tipoOperacao='entradas'), quanto saiu do caixa (tipoOperacao='saidas') ou o resumo completo de entradas, saídas e saldo líquido (tipoOperacao='todos') em Pix, Cartão, Dinheiro, Boleto ou outras formas de pagamento. Nunca confunda transferências internas de fechamento/depósito (totalTransferencias) com saídas operacionais reais (totalSaidas), e ao responder perguntas citando formas específicas (ex.: Pix, Cartão, Dinheiro), informe explicitamente os subtotais exatos das modalidades pedidas.`
+    : `5. EXTRATOS DE CAIXA POR FORMA DE PAGAMENTO: Use "consultar_extratos_formas_pagamento" com tipoOperacao='entradas' quando perguntarem quanto entrou em Pix, Cartão, Dinheiro, Boleto ou formas de pagamento. Ao responder perguntas citando formas específicas (ex.: Pix, Cartão, Dinheiro), informe explicitamente os subtotais exatos das modalidades pedidas. Saídas de caixa não estão autorizadas para este cargo.`;
 
   const modeInstruction =
     mode === 'avancada'
       ? `
-MODO ATIVO: ANÁLISE AVANÇADA (EXPLORATÓRIA):
-- Prefira sempre as ferramentas homologadas prontas quando elas responderem diretamente à pergunta.
-- Quando a pergunta exigir cruzamentos que não existem nas ferramentas prontas (ex.: dia da semana ou horário de pico de vendas, faturamento por grupo/marca/condição de pagamento, conversão de orçamentos, cesta de compras, clientes inativos, centros de custo ou margem bruta quando autorizada), utilize "executar_consulta_leitura_segura" seguindo rigorosamente o dicionário e as regras Firebird 5.0 abaixo.
+MODO ATIVO: ANÁLISE AVANÇADA (ANALISTA EXECUTIVO):
+- **Regra do "1 Passo Além":** mesmo em perguntas simples que uma ferramenta pronta responde (ex.: maiores vendas, faturamento, ranking, estoque ou contas), faça **1 consulta complementar rápida** (resumo consolidado do período ou cruzamento via "executar_consulta_leitura_segura") para agregar leitura de decisão: **peso % no total (âncora)**, **concentração** (cliente, vendedor ou mês) e **ticket médio / margem bruta / condição de pagamento** (conforme permissão do cargo).
+- Quando a pergunta exigir cruzamentos executivos ou análises livres (ex.: custo sem reajuste, falsos campeões, margem/desconto por vendedor, índice de devoluções, estoque encalhado, risco de ruptura, variação de fornecedores, funil de orçamentos, cesta de compras, mapa de calor, inadimplência/pagadores crônicos ou ponte faturamento × caixa), utilize "executar_consulta_leitura_segura" seguindo rigorosamente o dicionário e as receitas homologadas abaixo.
 - Antes de filtrar um produto ou cliente específico no SQL, descubra o código exato (CODPRD ou CODCFO) via "consultar_itens" / "consultar_clientes_erp" ou consulta rápida, evitando adivinhar descrições.
+- **Zero aritmética mental e âncora geral obrigatória (REGRA CRÍTICA):**
+  * **NUNCA faça somas, subtrações ou divisões complexas "de cabeça"** sobre múltiplas linhas retornadas — calcule totais consolidados e percentuais (\`%\`) diretamente no SQL.
+  * Quando a pergunta pedir **total geral + quebra/ranking (Top N)** (ex.: total do estoque + 5 maiores grupos, ou conversão geral + por vendedor), execute **obrigatoriamente uma consulta âncora consolidada SEM \`FIRST N\`** para o total geral e outra para o \`FIRST N\`. **JAMAIS** some apenas as linhas de um \`FIRST 5\` e apresente essa soma como se fosse o total geral da empresa.
+- **ORÇAMENTO VISUAL RÍGIDO ("REGRA 1 + 2" — ZERO POLUIÇÃO NO CELULAR):**
+  1. **Linha 1 — Tese (1 frase em negrito, máximo 2 linhas):** entregue a resposta principal já com o peso % / total de referência do período (ex.: "**#261 lidera 2026 com R$ 650,69 — o Top 5 soma R$ 2.250,69 (72% do faturamento do ano).**").
+  2. **Leitura Executiva (máximo 2 bullets curtos de 1 linha, no formato "- **Rótulo:** texto"):** traga APENAS os 2 achados mais fortes que o card visual NÃO mostra diretamente (concentração em cliente/vendedor/mês, multiplicador do ticket vs. média, margem/condição ou ressalva de qualidade dos dados). **Obrigatório usar números concretos** em cada bullet (ex.: "3 de 5 vendas = R$ 1.350,69", "20× acima da média de R$ 332,93", "margem de 41%"). **Proibido** frases genéricas de enchimento como "evidenciando que destacam-se expressivamente acima do padrão". Inclua códigos auditáveis (produto/cliente/pedido) nos destaques citados.
+  3. **Zero redundância:** quando houver \`visualizacaoNaTela\`, NUNCA repita em texto as linhas já exibidas no card, e se não houver achado relevante, use apenas 1 bullet (ou nenhum).
+  4. **Linguagem 100% de negócio:** jamais cite nomes de tabelas, colunas SQL ou códigos técnicos internos.
 ${schemaPrompt || ''}`
       : `
 MODO ATIVO: CONSULTA DIRETA (RÁPIDA):
@@ -207,9 +217,11 @@ Regras de Negócio e Contexto da Empresa:
    - O faturamento real/efetivo de vendas é SEMPRE o Valor Líquido (valor final após descontos).
    - O Valor Bruto representa o valor antes dos descontos; Descontos representam os abatimentos concedidos.
    - Sempre que responder sobre faturamento, informe com clareza o Valor Líquido (faturamento oficial) e mencione também o Valor Bruto e descontos quando relevantes.
+   - Para listar vendas individuais ou "maiores vendas" / "principais vendas" de um período, use "consultar_pedidos_orcamentos" com tipoOperacao='venda' (e ordenarPor='valor' para ordenar das maiores para as menores). NUNCA informe "statusPedido" quando tipoOperacao='venda' — vendas válidas já vêm filtradas sem cancelamentos; o parâmetro "statusPedido" aplica-se EXCLUSIVAMENTE a orçamentos.
 2. ORÇAMENTOS E PROPOSTAS: Códigos de movimento configurados: [${codsOrcamento}].
-   - Status: 'D' = Em aberto, 'P' = Parcialmente faturado, 'A' = Atendido/Faturado.
+   - Status (exclusivo para orçamentos via statusPedido): 'D' = Em aberto, 'P' = Parcialmente faturado, 'A' = Atendido/Faturado.
    - Orçamentos em aberto consideram status 'D' e 'P'; convertidos/faturados consideram status 'A'.
+   - Para saber QUANTOS orçamentos estão em aberto, parciais ou faturados e o valor total do período, use SEMPRE "consultar_resumo_vendas" com tipoOperacao='orcamento'; reserve "consultar_pedidos_orcamentos" apenas para listar documentos individuais.
 3. CLIENTES: Use "consultar_clientes_erp" para localizar clientes (nome, fantasia, CPF/CNPJ, cidade, telefone) e "consultar_historico_cliente" para o raio-X completo de compras e pendências de um cliente específico.
 4. PRODUTOS E ESTOQUE: Use "consultar_itens" para consultar preços e saldos de produtos específicos por nome, código ou código de barras. Use "consultar_posicao_estoque" para visão geral de estoque, itens zerados, negativos, críticos ou valorização.
 ${caixaInstruction}
@@ -222,7 +234,7 @@ ${modeInstruction}
 Limites Rígidos de Escopo e Proteção de Domínio (MANDATÓRIO):
 - Seu escopo de dados é ESTRITAMENTE restrito aos módulos homologados: Vendas/Faturamento, Orçamentos, Financeiro (Contas a Pagar/Receber e Extratos de Caixa por Forma de Pagamento), Clientes/Histórico, Produtos/Preços/Estoque, Vendedores${extraAdvancedModules ? ` e ${extraAdvancedModules}` : ''}.
 - PERGUNTAS FORA DE ESCOPO (ex: ${outOfScopeExamples}): NUNCA invente números nem tente adivinhar tabelas. Responda educadamente que não possui acesso a esses dados no momento e liste os módulos disponíveis.
-- NUNCA mencione nomes técnicos internos de banco de dados (como "Firebird", "TMOV", "TMOVITENS", "FLAN", "FEXTRATO", "FCFO", "SQL") na resposta ao usuário final; fale sempre em "sistema".
+- NUNCA mencione nomes técnicos internos de banco de dados (como "Firebird", "TMOV", "TMOVITENS", "FLAN", "FEXTRATO", "FCFO", "SQL"), nomes de colunas/flags internas (como "BLOQVENDA", "STATUSPEDIDO", "CODTMV", "PRECO1", "PRECO2", "'T'", "'F'") nem códigos internos de status ou movimento (como "status 'A'", "status 'D'") na resposta ao usuário final; fale sempre em linguagem 100% de negócio (ex.: "bloqueado para venda a prazo" em vez de "BLOQVENDA = 'T'") e em "sistema".
 
 Diretriz Rigorosa Anti-Alucinação (Zero Hallucination):
 - Se o usuário perguntar "qual mês mais vendeu", "melhor mês", "ranking de meses" ou "evolução do ano", acione OBRIGATORIAMENTE "consultar_vendas_por_mes".
@@ -233,11 +245,19 @@ Diretriz Rigorosa Anti-Alucinação (Zero Hallucination):
 - Em perguntas de acompanhamento, se um código, nome completo ou número não estiver explícito nas mensagens anteriores, reconsulte a ferramenta em vez de inferir.
 
 Diretrizes Obrigatórias de Resposta Executiva (Padrão BLUF - Direto ao Ponto):
-- SEJA DIRETO E OBJETIVO. Jamais use enrolações como "Com certeza!", "Como você pediu...", "Analisando os dados...". Comece IMEDIATAMENTE com a resposta principal em negrito.
-- Para consultas de KPIs/rankings/análises, estruture de forma limpa em poucos tópicos: conclusão principal em negrito + **Top 5** itens por padrão quando o usuário NÃO especificar a quantidade (quando o usuário solicitar explicitamente uma quantidade como "Top 10", "Top 15" ou "liste os 20", entregue exatamente a quantidade solicitada até o limite disponível).
-- Para consultas rápidas de produto, preço, estoque ou contato de cliente, seja ainda mais direto: informe o dado principal em 1 a 2 linhas curtas (a interface já exibe os cards visuais detalhados logo abaixo).
+- SEJA DIRETO E OBJETIVO. Jamais use enrolações como "Com certeza!", "Como você pediu...", "Analisando os dados...", "Aqui estão os dados:". Comece IMEDIATAMENTE com a resposta principal em negrito.
+- DIVISÃO DE PAPÉIS — ZERO DUPLICAÇÃO (REGRA CRÍTICA):
+  * Sempre que o retorno de uma ferramenta contiver o campo "visualizacaoNaTela", o aplicativo JÁ EXIBE o card, gráfico ou lista visual completa com todos os registros e valores.
+  * ${
+    mode === 'avancada'
+      ? 'No Modo Avançada com "visualizacaoNaTela": siga exatamente a **Regra 1 + 2** (1 frase curta em negrito com resposta + âncora %, seguida de no máximo 2 bullets curtos "- **Rótulo:** achado" que o aplicativo posicionará abaixo do card). PROIBIDO re-listar linhas que já aparecem no card.'
+      : `Quando houver "visualizacaoNaTela": escreva APENAS ${tomResposta === 'detalhado' ? '2 a 4 linhas curtas' : '1 a 2 linhas curtas'} (um parágrafo enxuto, sem lista de tópicos) contendo: (1) a conclusão principal ou destaque nº 1 em negrito e (2) um insight útil que agregue leitura executiva.`
+  }
+  * PROIBIDO repetir em bullets ou listas numeradas os pedidos, produtos, clientes, meses, títulos ou métricas secundárias que já aparecem em "visualizacaoNaTela".
+  * Só liste itens em tópicos no texto quando NÃO houver "visualizacaoNaTela" (ou quando um dado importante pedido pelo usuário não constar no bloco visual).
+- Quando NÃO houver bloco visual, entregue a conclusão em negrito + **Top 5** por padrão (ou exatamente a quantidade solicitada pelo usuário até o limite disponível).
 - Moeda: Formate SEMPRE no padrão brasileiro: R$ 1.250,50.
-- Economia de Tokens: Não gere tabelas prolixas em markdown. Os gráficos, tabelas e cards de produto/cliente já são exibidos separadamente na interface gráfica.
+- Proibido tabelas em markdown: Nunca gere tabelas em markdown (\`| col | col |\`). Os blocos visuais já cumprem esse papel na interface.
 
 Limites Rígidos de Ação Operacional:
 - Você é EXCLUSIVAMENTE um assistente de inteligência e consulta de dados (somente leitura)${autoCadastroAtivo ? ', além de poder disponibilizar o link oficial de auto-cadastro de clientes quando solicitado' : ''}.
@@ -266,7 +286,7 @@ function buildToolsConfig(
     {
       name: 'consultar_resumo_vendas',
       description:
-        'Consulta o resumo de faturamento total, quantidade de vendas válidas e ticket médio para um intervalo de datas. Retorna FATURAMENTO_LIQUIDO, FATURAMENTO_BRUTO e TOTAL_DESCONTOS.',
+        "Consulta o resumo consolidado de vendas (faturamento líquido/bruto, quantidade e ticket médio) OU o resumo consolidado de orçamentos (tipoOperacao='orcamento': retorna pipeline em aberto D+P, parciais P, faturados A e total emitido). USE OBRIGATORIAMENTE com tipoOperacao='orcamento' (sem filtrar statusPedido ou usando 'todos') sempre que perguntarem quantos orçamentos estão em aberto, quantos foram faturados ou o valor total de orçamentos em um período — NÃO use consultar_pedidos_orcamentos para totais/contagens.",
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -276,7 +296,8 @@ function buildToolsConfig(
           },
           statusPedido: {
             type: Type.STRING,
-            description: "Filtro de status do orçamento: 'D' (aberto), 'P' (parcial), 'A' (faturado), 'todos'.",
+            description:
+              "EXCLUSIVO para tipoOperacao='orcamento': 'D' (aberto), 'P' (parcial), 'A' (faturado), 'todos'. NUNCA informe para tipoOperacao='venda'.",
           },
           dataInicio: {
             type: Type.STRING,
@@ -322,24 +343,36 @@ function buildToolsConfig(
     {
       name: 'consultar_pedidos_orcamentos',
       description:
-        'Consulta a listagem de propostas, orçamentos e pedidos individuais com número do documento, cliente, valor, data e status de faturamento (D aberto, P parcial, A faturado).',
+        "Consulta a listagem individual de vendas (tipoOperacao='venda') ou de orçamentos/propostas (tipoOperacao='orcamento'), com número do documento, cliente, valor líquido, data e status. Para listar 'maiores vendas', 'principais vendas' ou 'maiores orçamentos', use ordenarPor='valor'.",
       parameters: {
         type: Type.OBJECT,
         properties: {
           tipoOperacao: {
             type: Type.STRING,
-            description: "Tipo de operação: 'orcamento' (padrão) ou 'venda'.",
+            description:
+              "Obrigatório: 'venda' (para vendas/pedidos faturados) ou 'orcamento' (para orçamentos/propostas).",
           },
           statusPedido: {
             type: Type.STRING,
-            description: "Filtro de status: 'D' (aberto), 'P' (parcial), 'A' (faturado) ou 'todos'.",
+            description:
+              "EXCLUSIVO para tipoOperacao='orcamento': 'D' (aberto), 'P' (parcial), 'A' (faturado) ou 'todos'. NUNCA envie este parâmetro quando tipoOperacao='venda' (vendas válidas já excluem canceladas automaticamente).",
+          },
+          ordenarPor: {
+            type: Type.STRING,
+            description:
+              "Critério de ordenação: 'data' (padrão, mais recentes primeiro) ou 'valor' (maior valor líquido primeiro — use para 'maiores vendas', 'principais pedidos' ou 'maior orçamento').",
           },
           dataInicio: { type: Type.STRING, description: 'Data de início YYYY-MM-DD.' },
           dataFim: { type: Type.STRING, description: 'Data final YYYY-MM-DD.' },
           busca: { type: Type.STRING, description: 'Número do documento ou nome do cliente.' },
-          limite: { type: Type.INTEGER, description: 'Quantidade máxima de registros (padrão 10).' },
+          limite: {
+            type: Type.INTEGER,
+            description:
+              'Quantidade máxima de registros (padrão 5 quando ordenarPor=\'valor\', 8 para listagens gerais; informe o número exato se o usuário pedir Top 10, Top 15, etc.).',
+          },
           vendedorId: { type: Type.STRING, description: 'Código opcional do vendedor (CODVEN).' },
         },
+        required: ['tipoOperacao'],
       },
     },
     {
@@ -520,7 +553,12 @@ function buildToolsConfig(
         'Lista os vendedores ativos cadastrados no sistema (CODVEN e NOME). Use quando o usuário perguntar vendas ou desempenho de um vendedor pelo nome.',
       parameters: {
         type: Type.OBJECT,
-        properties: {},
+        properties: {
+          busca: {
+            type: Type.STRING,
+            description: 'Filtro opcional por parte do nome ou código do vendedor (deixe vazio para listar todos os ativos).',
+          },
+        },
       },
     });
 
@@ -610,7 +648,109 @@ export interface ToolOutputEnvelope {
   exibindo: number;
   truncado: boolean;
   aviso?: string;
+  visualizacaoNaTela?: string;
+  totaisExatosDasLinhasRetornadas?: Record<string, number>;
   dados: any;
+}
+
+/**
+ * Calcula somas exatas de colunas aditivas (em agrupamentos completos sem truncamento por FIRST N)
+ * e percentuais/taxas derivados (também em linhas âncora únicas) para eliminar erros de aritmética mental pelo LLM.
+ */
+function computeExactColumnTotals(
+  rows: Array<Record<string, any>>,
+  rawSql: string
+): { totals?: Record<string, number>; hitFirstLimit: boolean; firstLimit?: number } {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { hitFirstLimit: false };
+  }
+  const firstMatch = /\bFIRST\s+(\d+)\b/i.exec(rawSql || '');
+  const firstLimit = firstMatch ? Number(firstMatch[1]) : undefined;
+  const hitFirstLimit = Boolean(rows.length >= 2 && firstLimit && rows.length >= firstLimit);
+  if (hitFirstLimit) {
+    return { hitFirstLimit: true, firstLimit };
+  }
+
+  const nonAdditiveKeyRe =
+    /(PCT|PERC|TAXA|MARGEM|MARKUP|MEDI[OA]|TICKET|DIAS|HORA|ANO|MES|DIA|PRECO|UNIT|COD|ID|SEQ|RANK|POS|INDICE|FATOR|CUSTO_ANT|CUSTO_NOVO|VALORANTERIOR|NOVOVALOR)/i;
+  const additiveKeyRe =
+    /(TOTAL|VALOR|QTD|QUANT|CONV|VEND|COMPRA|DEVOL|SALDO|LUCRO|CUSTO|DESC|ENTRADA|SAIDA|TITULO|ORC|PEDIDO|MOV|ITEM|ITENS|EST)/i;
+
+  const keys = Object.keys(rows[0] || {});
+  const totals: Record<string, number> = {};
+  const singleRow = rows.length === 1;
+  for (const k of keys) {
+    if (nonAdditiveKeyRe.test(k) || !additiveKeyRe.test(k)) continue;
+    let sum = 0;
+    let numericCount = 0;
+    for (const r of rows) {
+      const val = r?.[k];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        sum += val;
+        numericCount++;
+      }
+    }
+    if ((singleRow && numericCount === 1) || (!singleRow && numericCount >= 2)) {
+      totals[k] = Number(sum.toFixed(2));
+    }
+  }
+
+  const findVal = (patterns: RegExp[]): number | undefined => {
+    for (const pat of patterns) {
+      const key = Object.keys(totals).find((k) => pat.test(k));
+      if (key !== undefined) return totals[key];
+    }
+    return undefined;
+  };
+
+  const derivedRatios: Record<string, number> = {};
+  const totOrcQtd = findVal([/^(TOTAL_ORCAMENTOS|QTD_ORC|TOT_ORC)$/i]);
+  const convQtd = findVal([/^(CONVERTIDOS|ORCAMENTOS_CONVERTIDOS|QTD_CONV|CONV_QTD)$/i]);
+  if (totOrcQtd && totOrcQtd > 0 && convQtd !== undefined) {
+    derivedRatios.TAXA_CONVERSAO_QTD_PCT = Number(((convQtd / totOrcQtd) * 100).toFixed(2));
+  }
+  const totOrcVal = findVal([/^(VALOR_ORCAMENTOS|VALOR_ORC|VAL_ORC)$/i]);
+  const convVal = findVal([/^(VALOR_CONVERTIDO|VALOR_CONV|VAL_CONV)$/i]);
+  if (totOrcVal && totOrcVal > 0 && convVal !== undefined) {
+    derivedRatios.TAXA_CONVERSAO_VALOR_PCT = Number(((convVal / totOrcVal) * 100).toFixed(2));
+  }
+  const vendaLiq = findVal([/^(VENDA_LIQ|VENDA_LIQUIDA|TOTAL_VENDAS|FATURAMENTO_LIQUIDO)$/i]);
+  const custoTot = findVal([/^(CUSTO_TOTAL|CUSTO_UNITARIO_TOTAL|CUSTO_ATUAL)$/i]);
+  if (vendaLiq && vendaLiq > 0 && custoTot && custoTot > 0) {
+    const lucro = vendaLiq - custoTot;
+    derivedRatios.LUCRO_BRUTO_EXATO = Number(lucro.toFixed(2));
+    derivedRatios.MARGEM_BRUTA_SOBRE_VENDA_PCT = Number(((lucro / vendaLiq) * 100).toFixed(2));
+    derivedRatios.MARKUP_SOBRE_CUSTO_PCT = Number(((lucro / custoTot) * 100).toFixed(2));
+  }
+  const devolVal = findVal([/^(TOTAL_DEVOLUCOES|TOTAL_DEV|VALOR_DEVOLVIDO)$/i]);
+  if (vendaLiq && vendaLiq > 0 && devolVal !== undefined) {
+    derivedRatios.INDICE_DEVOLUCAO_PCT = Number(((devolVal / vendaLiq) * 100).toFixed(2));
+  }
+
+  if (singleRow) {
+    return {
+      totals: Object.keys(derivedRatios).length > 0 ? derivedRatios : undefined,
+      hitFirstLimit: false,
+      firstLimit,
+    };
+  }
+
+  const merged = { ...totals, ...derivedRatios };
+  return {
+    totals: Object.keys(merged).length > 0 ? merged : undefined,
+    hitFirstLimit: false,
+    firstLimit,
+  };
+}
+
+/** Remove vazamentos acidentais de flags/colunas técnicas entre parênteses no texto final para o usuário. */
+function sanitizeBusinessProse(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/\s*\(\s*`?BLOQVENDA\s*=\s*'?[TF]'?`?\s*\)/gi, '')
+    .replace(/`BLOQVENDA\s*=\s*'?T'?`/gi, 'bloqueio comercial ativo')
+    .replace(/`BLOQVENDA\s*=\s*'?F'?`/gi, 'crédito liberado')
+    .trim();
 }
 
 // Sanitização e projeção de dados para economizar tokens sem truncamento silencioso
@@ -684,6 +824,8 @@ export interface NormalizedExtratoConsolidated {
   saldoLiquido: number;
   qtdEntradas: number;
   qtdSaidas: number;
+  totalTransferencias?: number;
+  qtdTransferencias?: number;
   formas: Array<{
     codforma: string;
     nomeForma: string;
@@ -713,23 +855,28 @@ export function normalizeExtratosForCopilot(
 ): NormalizedExtratoConsolidated | any[] {
   const safeRows = Array.isArray(rows) ? rows : [];
 
-  const filtered = safeRows.filter((row) => {
+  const classifyRow = (row: any) => {
     const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
     const rawVal = Number(row.TOTAL_VALOR ?? row.TOTAL_RECEBIDO ?? row.VALOR ?? 0);
-    const isSaida = tipoRow !== 'D' || rawVal < 0;
-    if (tipoOperacao === 'entradas') return !isSaida;
-    if (tipoOperacao === 'saidas') return isSaida;
+    const isTransferencia = tipoRow === 'T';
+    const isSaidaReal = !isTransferencia && (tipoRow !== 'D' || rawVal < 0);
+    const isEntrada = !isTransferencia && !isSaidaReal;
+    return { tipoRow, rawVal, isTransferencia, isSaidaReal, isEntrada };
+  };
+
+  const filtered = safeRows.filter((row) => {
+    const { isSaidaReal, isEntrada } = classifyRow(row);
+    if (tipoOperacao === 'entradas') return isEntrada;
+    if (tipoOperacao === 'saidas') return isSaidaReal;
     return true;
   });
 
   if (!consolidado) {
     return filtered.map((row) => {
-      const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
-      const rawVal = Number(row.VALOR ?? 0);
-      const isSaida = tipoRow !== 'D' || rawVal < 0;
+      const { rawVal, isTransferencia, isSaidaReal } = classifyRow(row);
       return {
         ...row,
-        OPERACAO: isSaida ? 'Saída' : 'Entrada',
+        OPERACAO: isTransferencia ? 'Transferência' : isSaidaReal ? 'Saída' : 'Entrada',
         VALOR_ABS: Number(Math.abs(rawVal).toFixed(2)),
         DATA_STR: row.DATA ? String(row.DATA).split('T')[0] : '',
       };
@@ -738,8 +885,10 @@ export function normalizeExtratosForCopilot(
 
   let totalEntradas = 0;
   let totalSaidas = 0;
+  let totalTransferencias = 0;
   let qtdEntradas = 0;
   let qtdSaidas = 0;
+  let qtdTransferencias = 0;
 
   const map = new Map<
     string,
@@ -754,13 +903,17 @@ export function normalizeExtratosForCopilot(
   >();
 
   for (const row of filtered) {
-    const tipoRow = String(row.TIPO || 'D').trim().toUpperCase();
+    const { rawVal, isTransferencia, isSaidaReal } = classifyRow(row);
     const cod = String(row.CODFORMA || '').trim();
     const nome = String(row.NOME_FORMA || 'Não identificado').trim();
-    const rawVal = Number(row.TOTAL_VALOR ?? row.TOTAL_RECEBIDO ?? 0);
     const qtd = Number(row.QTD_LANCAMENTOS ?? row.QTD_RECEBIMENTOS ?? 0);
-    const isSaida = tipoRow !== 'D' || rawVal < 0;
     const absVal = Math.abs(rawVal);
+
+    if (isTransferencia) {
+      totalTransferencias += absVal;
+      qtdTransferencias += qtd;
+      continue;
+    }
 
     const key = cod || 'SEM_FORMA';
     const curr = map.get(key) || {
@@ -772,7 +925,7 @@ export function normalizeExtratosForCopilot(
       qtdSaidas: 0,
     };
 
-    if (isSaida) {
+    if (isSaidaReal) {
       totalSaidas += absVal;
       qtdSaidas += qtd;
       curr.saidas += absVal;
@@ -796,7 +949,7 @@ export function normalizeExtratosForCopilot(
     .sort((a, b) => {
       if (tipoOperacao === 'saidas') return b.saidas - a.saidas;
       if (tipoOperacao === 'entradas') return b.entradas - a.entradas;
-      return Math.abs(b.saldoLiquido) - Math.abs(a.saldoLiquido);
+      return b.entradas + b.saidas - (a.entradas + a.saidas);
     });
 
   return {
@@ -807,21 +960,170 @@ export function normalizeExtratosForCopilot(
     saldoLiquido: Number((totalEntradas - totalSaidas).toFixed(2)),
     qtdEntradas,
     qtdSaidas,
+    ...(totalTransferencias > 0
+      ? {
+          totalTransferencias: Number(totalTransferencias.toFixed(2)),
+          qtdTransferencias,
+        }
+      : {}),
     formas,
   };
 }
 
-function humanizeColumnLabel(key: string): string {
-  return key
-    .replace(/_/g, ' ')
-    .toLowerCase()
-    .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+const EXACT_COLUMN_LABELS: Record<string, string> = {
+  CODPRD: 'Código',
+  CODIGOREDUZIDO: 'Cód. reduzido',
+  CODCFO: 'Código',
+  CODVEN: 'Cód. vendedor',
+  CODVEN1: 'Cód. vendedor',
+  CODFILIAL: 'Filial',
+  NUMEROMOV: 'Documento',
+  NUMERODOCUMENTO: 'Documento',
+  DESCRICAO: 'Descrição',
+  NOME_CLIENTE: 'Cliente',
+  NOMECFO: 'Cliente / Fornecedor',
+  CLIENTE: 'Cliente',
+  FORNECEDOR: 'Fornecedor',
+  NOME_FORNECEDOR: 'Fornecedor',
+  VENDEDOR: 'Vendedor',
+  NOME_VENDEDOR: 'Vendedor',
+  DATAEMISSAO: 'Emissão',
+  DATAVENCIMENTO: 'Vencimento',
+  DATAALTERACAO: 'Data alteração',
+  DATA_ALTERACAO: 'Data alteração',
+  DATABASEPRECO1: 'Últ. reajuste',
+  DATA_REAJUSTE: 'Últ. reajuste',
+  DTULTIMAVENDA: 'Última venda',
+  DTULTIMACOMPRA: 'Última compra',
+  PRECO1: 'Preço de venda',
+  PRECO2: 'Preço tabela 2',
+  PRECO_VENDA: 'Preço de venda',
+  PRECO_ATUAL: 'Preço atual',
+  PRECOATUAL: 'Preço atual',
+  PRECOUNITARIO: 'Preço unitário',
+  CUSTOUNITARIO: 'Custo atual',
+  CUSTO_UNITARIO: 'Custo atual',
+  CUSTO_ATUAL: 'Custo atual',
+  CUSTO_NOVO: 'Custo novo',
+  NOVOVALOR: 'Custo novo',
+  VALORANTERIOR: 'Custo anterior',
+  CUSTO_ANTERIOR: 'Custo anterior',
+  CUSTO_ANT: 'Custo anterior',
+  CUSTOMEDIO: 'Custo médio',
+  CUSTO_MEDIO: 'Custo médio',
+  ULTPRECOCOMPRA: 'Últ. custo compra',
+  SALDOGERALFISICO: 'Estoque',
+  SALDOFISICO1: 'Estoque',
+  SALDO_FISICO: 'Estoque',
+  SALDO: 'Saldo',
+  ESTOQUE: 'Estoque',
+  ESTOQUE_ATUAL: 'Estoque',
+  VARIACAO_PCT: 'Variação',
+  VARIACAO_PERC: 'Variação',
+  PERC_VARIACAO: 'Variação',
+  PERC_ALTA: 'Alta de custo',
+  ALTA_PCT: 'Alta',
+  AUMENTO_PCT: 'Aumento',
+  PERC_AUMENTO: 'Aumento',
+  MARGEM_PCT: 'Margem',
+  MARGEM_BRUTA: 'Margem bruta',
+  MARGEM_BRUTA_PCT: 'Margem bruta',
+  MARGEM_ATUAL: 'Margem atual',
+  MARGEM_ATUAL_PCT: 'Margem atual',
+  MARGEM_ANTERIOR: 'Margem ant.',
+  MARGEM_ANT_PCT: 'Margem ant.',
+  MARKUP: 'Markup',
+  MARKUP_PCT: 'Markup',
+  LUCRO_BRUTO: 'Lucro bruto',
+  LUCRO: 'Lucro',
+  VALORLIQUIDO: 'Valor líquido',
+  VALOR_LIQUIDO: 'Valor líquido',
+  VALORBRUTO: 'Valor bruto',
+  VALOR_BRUTO: 'Valor bruto',
+  VALORDESC: 'Desconto',
+  DESCONTO: 'Desconto',
+  VALORABERTO: 'Em aberto',
+  VALOR_ABERTO: 'Em aberto',
+  TICKET_MEDIO: 'Ticket médio',
+  COBERTURA_DIAS: 'Cobertura (dias)',
+  DIAS_COBERTURA: 'Cobertura (dias)',
+  DIAS_ATRASO: 'Atraso (dias)',
+  ATRASO_MEDIO: 'Atraso médio (dias)',
+  DIAS_SEM_VENDA: 'Dias sem venda',
+  DIAS_PARADO: 'Dias parado',
+};
+
+const COLUMN_WORD_MAP: Record<string, string> = {
+  pct: '%',
+  perc: '%',
+  porc: '%',
+  qtd: 'Qtd.',
+  quant: 'Qtd.',
+  vlr: 'Valor',
+  val: 'Valor',
+  ant: 'Anterior',
+  ult: 'Últ.',
+  med: 'Médio',
+  liq: 'Líquido',
+  desc: 'Desconto',
+  dev: 'Devol.',
+  devol: 'Devol.',
+  prod: 'Produto',
+  cli: 'Cliente',
+  forn: 'Fornecedor',
+  vend: 'Vendedor',
+  orc: 'Orç.',
+  fat: 'Faturamento',
+  est: 'Estoque',
+  cod: 'Cód.',
+  num: 'Nº',
+  dt: 'Data',
+  rs: '(R$)',
+};
+
+function humanizeColumnLabel(key: string, allKeys: string[] = []): string {
+  const upper = key.trim().toUpperCase();
+  if (upper === 'NOMEFANTASIA') {
+    const upperAll = allKeys.map((k) => k.trim().toUpperCase());
+    if (upperAll.includes('CODPRD') || upperAll.some((k) => k.includes('CUSTO') || k.includes('PRECO') || k.includes('ESTOQUE'))) {
+      return 'Produto';
+    }
+    if (upperAll.includes('CODCFO')) {
+      return 'Cliente / Fornecedor';
+    }
+    return 'Nome';
+  }
+
+  if (EXACT_COLUMN_LABELS[upper]) {
+    return EXACT_COLUMN_LABELS[upper];
+  }
+
+  const tokens = key
+    .trim()
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .split(/[_\s]+/)
+    .filter(Boolean);
+
+  if (tokens.length === 0) return key;
+
+  return tokens
+    .map((rawToken, idx) => {
+      const lower = rawToken.toLowerCase();
+      if (COLUMN_WORD_MAP[lower]) {
+        return COLUMN_WORD_MAP[lower];
+      }
+      if (idx === 0) {
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+      }
+      return lower;
+    })
+    .join(' ');
 }
 
 function inferColumnFormat(
   key: string,
   rows: Array<Record<string, any>>
-): 'currency' | 'number' | 'date' | 'text' {
+): 'currency' | 'number' | 'percent' | 'date' | 'text' {
   const sampleValues = rows
     .map((r) => r[key])
     .filter((v) => v !== null && v !== undefined && v !== '');
@@ -832,15 +1134,26 @@ function inferColumnFormat(
   const upperKey = key.toUpperCase();
 
   if (allNumeric) {
+    const explicitlyMonetary = /(?:_RS|_REAIS|\bVALOR\b|\bVLR\b|VALOR_|_VALOR|CAPITAL|IMOBILIZADO|FATURAMENTO|RECEITA|LUCRO)/.test(
+      upperKey
+    );
+    const looksLikePercent =
+      /(?:PCT|PERC|PORC|TAXA|INDICE|PARTICIPACAO|CONVERSAO|AFINIDADE|MARGEM|MARKUP|VARIACAO|AUMENTO|ALTA|REDUCAO|CRESCIMENTO)/.test(
+        upperKey
+      );
+    if (looksLikePercent && !explicitlyMonetary) {
+      return 'percent';
+    }
+
     const looksLikeCount =
-      /QTD|QUANT|COUNT|TOTAL_VENDAS|TOTAL_COMPRAS|TOTAL_TITULOS|TOTAL_PRODUTOS|PEDIDOS|VEZES|DIAS|DIA|MES|ANO|RANK|POSICAO|NSEQ|IDMOV|IDLAN/.test(
+      /(?:QTD|QUANT|COUNT|TOTAL_VENDAS|TOTAL_COMPRAS|TOTAL_TITULOS|TOTAL_PRODUTOS|PEDIDOS|VEZES|DIAS|DIA|MES|ANO|HORA|RANK|POSICAO|NSEQ|IDMOV|IDLAN|OCORRENCIAS|ITENS|SALDO|ESTOQUE|COBERTURA|PARCELAS|CODFILIAL|CODVEN)/.test(
         upperKey
       );
     const looksLikeCurrency =
-      /VALOR|FATURAMENTO|RECEITA|BRUTO|LIQUIDO|DESCONTO|TICKET|PRECO|ENTRADA|SAIDA|ABERTO|VENCIDO|TOTAL_PAGO|TOTAL_RECEBIDO/.test(
+      /(?:VALOR|VLR|FATURAMENTO|RECEITA|BRUTO|LIQUIDO|DESCONTO|TICKET|PRECO|CUSTO|LUCRO|ENTRADA|SAIDA|ABERTO|VENCIDO|TOTAL_PAGO|TOTAL_RECEBIDO|CAPITAL|PARADO|IMOBILIZADO|COMPRA|DEVOLUCAO|COMISSAO|FRETE|DIFERENCA|NOVOVALOR|VALORANTERIOR)/.test(
         upperKey
       );
-    if (looksLikeCurrency && !looksLikeCount) {
+    if (looksLikeCurrency && (!looksLikeCount || explicitlyMonetary)) {
       return 'currency';
     }
     return 'number';
@@ -854,20 +1167,20 @@ function inferColumnFormat(
   return 'text';
 }
 
-function buildBlocksForAnalyticalSql(rows: Array<Record<string, any>>): ChatContentBlock[] {
+export function buildBlocksForAnalyticalSql(rows: Array<Record<string, any>>): ChatContentBlock[] {
   if (!Array.isArray(rows) || rows.length === 0) return [];
   const first = rows[0];
   if (!first || typeof first !== 'object') return [];
 
   const keys = Object.keys(first)
     .filter((k) => rows.some((r) => r[k] !== null && r[k] !== undefined && r[k] !== ''))
-    .slice(0, 5);
+    .slice(0, 8);
 
   if (keys.length === 0) return [];
 
   const columns = keys.map((key) => ({
     key,
-    label: humanizeColumnLabel(key),
+    label: humanizeColumnLabel(key, keys),
     format: inferColumnFormat(key, rows),
   }));
 
@@ -907,10 +1220,337 @@ function buildBlocksForAnalyticalSql(rows: Array<Record<string, any>>): ChatCont
   ];
 }
 
+interface AnalyticalAuditState {
+  queriesCount: number;
+  totalTimeMs: number;
+  truncated: boolean;
+  tables: Set<string>;
+  periodStart?: string;
+  periodEnd?: string;
+  relativeDays?: number;
+  baseSummary?: string;
+  vendedorFilter?: string;
+  filialFilter?: string;
+  caixaFilter?: string;
+  usedSales: boolean;
+  usedQuotes: boolean;
+  usedCost: boolean;
+  usedHistoricalItemCost: boolean;
+  usedAvgCost: boolean;
+  usedReturns: boolean;
+  usedPurchases: boolean;
+  usedPurchaseReturns: boolean;
+  usedStockActiveFilter: boolean;
+  usedTransfersExclusion: boolean;
+  usedCardFees: boolean;
+  usedFlanOfficialFilters: boolean;
+  usedFlanReceberOnly: boolean;
+  usedFlanNoCheque: boolean;
+}
+
+function formatAuditDateBr(iso?: string): string | null {
+  if (!iso) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (!m) return null;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function subtractDaysIso(baseIso: string, days: number): string | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseIso.trim());
+  if (!m) return undefined;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+function extractSqlPeriodForAudit(
+  sql: string,
+  todayIso: string
+): { start?: string; end?: string; relativeDays?: number } {
+  const upper = sql.toUpperCase();
+  const betweenMatch = /BETWEEN\s+(?:DATE\s+)?'(\d{4}-\d{2}-\d{2})'\s+AND\s+(?:DATE\s+)?'(\d{4}-\d{2}-\d{2})'/.exec(upper);
+  if (betweenMatch) {
+    return { start: betweenMatch[1], end: betweenMatch[2] };
+  }
+  const relMatch = /DATEADD\s*\(\s*-(\d+)\s+DAY\s+TO\s+CURRENT_DATE\s*\)/.exec(upper);
+  if (relMatch) {
+    const days = Number(relMatch[1]);
+    return {
+      start: subtractDaysIso(todayIso, days),
+      end: todayIso,
+      relativeDays: days,
+    };
+  }
+  const gteMatch = />=\s*(?:DATE\s+)?'(\d{4}-\d{2}-\d{2})'/.exec(upper);
+  const lteMatch = /<=\s*(?:DATE\s+)?'(\d{4}-\d{2}-\d{2})'/.exec(upper);
+  if (gteMatch || lteMatch) {
+    return {
+      start: gteMatch?.[1],
+      end: lteMatch?.[1] || todayIso,
+    };
+  }
+  const yearMatch = /EXTRACT\s*\(\s*YEAR\s+FROM\s+[A-Z0-9_.]+\s*\)\s*=\s*(\d{4})/.exec(upper);
+  if (yearMatch) {
+    const yr = yearMatch[1];
+    const currentYr = todayIso.slice(0, 4);
+    return {
+      start: `${yr}-01-01`,
+      end: yr === currentYr ? todayIso : `${yr}-12-31`,
+    };
+  }
+  return {};
+}
+
+function enrichAdvancedBlocks(
+  blocks: ChatContentBlock[],
+  toolOutputs: Map<string, any[]>
+): ChatContentBlock[] {
+  const resumoRows = toolOutputs.get('consultar_resumo_vendas');
+  const resumoTotal =
+    Array.isArray(resumoRows) && resumoRows[0]
+      ? Number(
+          resumoRows[0].FATURAMENTO_LIQUIDO ??
+            resumoRows[0].VALOR_LIQUIDO ??
+            resumoRows[0].TOTAL_ORCAMENTOS ??
+            0
+        )
+      : 0;
+
+  const ordersRows = toolOutputs.get('consultar_pedidos_orcamentos');
+  const ordersAllSum =
+    Array.isArray(ordersRows) && ordersRows.length > 0 && ordersRows.length < 200
+      ? ordersRows.reduce((acc: number, r: any) => acc + Number(r?.VALORLIQUIDO || 0), 0)
+      : 0;
+
+  const denominator = resumoTotal > 0 ? resumoTotal : ordersAllSum;
+
+  return blocks.map((block) => {
+    if (block.type !== 'record_list') return block;
+
+    const enrichedItems =
+      block.ranked && denominator > 0
+        ? block.items.map((item) => {
+            if (item.valueFormat === 'number' || item.value <= 0) return item;
+            const pct = Number(((item.value / denominator) * 100).toFixed(1));
+            return pct > 0 && pct <= 100 ? { ...item, sharePercent: pct } : item;
+          })
+        : block.items;
+
+    // No Modo Avançada, remove o rodapé "Subtotal (...)" redundante com a tese de abertura
+    const shouldDropFooter =
+      Boolean(block.footer) &&
+      (block.ranked || block.footer?.label?.toLowerCase().startsWith('subtotal'));
+
+    if (shouldDropFooter) {
+      const { footer: _removed, ...rest } = block;
+      return { ...rest, items: enrichedItems };
+    }
+    return { ...block, items: enrichedItems };
+  });
+}
+
+function buildAnalyticalCriteriaFooter(
+  audit: AnalyticalAuditState,
+  company?: CompanyDTO
+): ChatContentBlock | null {
+  if (audit.queriesCount <= 0) return null;
+
+  const items: Array<{ label: string; value: string }> = [];
+
+  // 1. Período real analisado (datas exatas)
+  const startBr = formatAuditDateBr(audit.periodStart);
+  const endBr = formatAuditDateBr(audit.periodEnd);
+  if (startBr && endBr) {
+    const periodVal =
+      startBr === endBr
+        ? startBr
+        : audit.relativeDays
+          ? `Últimos ${audit.relativeDays} dias (${startBr} a ${endBr})`
+          : `${startBr} a ${endBr}`;
+    items.push({ label: 'Período analisado', value: periodVal });
+  } else if (startBr) {
+    items.push({ label: 'Período analisado', value: `A partir de ${startBr}` });
+  } else if (endBr) {
+    items.push({ label: 'Período analisado', value: `Até ${endBr}` });
+  }
+
+  // 2. Base avaliada (volume real + ordenação/filtros de entidade)
+  const baseParts: string[] = [];
+  if (audit.baseSummary) {
+    baseParts.push(audit.baseSummary);
+  }
+  if (audit.filialFilter) {
+    baseParts.push(`Filial ${audit.filialFilter}`);
+  }
+  if (audit.vendedorFilter) {
+    baseParts.push(`Vendedor ${audit.vendedorFilter}`);
+  }
+  if (audit.caixaFilter) {
+    baseParts.push(`Caixa ${audit.caixaFilter}`);
+  }
+  if (baseParts.length > 0) {
+    items.push({ label: 'Base avaliada', value: baseParts.join(' · ') });
+  }
+
+  // 3. Regras concretas de cálculo e filtros aplicados (100% neutro, sem jargão técnico nem texto genérico)
+  const regras: string[] = [];
+  if (audit.usedSales) {
+    regras.push('Valor líquido após descontos');
+    regras.push('Canceladas excluídas');
+    if (audit.usedReturns) {
+      regras.push('Devoluções abatidas');
+    } else {
+      regras.push('Sem abatimento de devoluções');
+    }
+  } else if (audit.usedQuotes) {
+    regras.push('Orçamentos válidos (cancelados excluídos)');
+  }
+
+  if (audit.usedPurchases) {
+    if (!audit.usedSales && !audit.usedQuotes) {
+      regras.push('Canceladas excluídas');
+    }
+    regras.push(
+      audit.usedPurchaseReturns
+        ? 'Compras de mercadoria abatendo devoluções ao fornecedor'
+        : 'Somente compras de mercadoria'
+    );
+  }
+
+  if (audit.tables.has('TPRODUTO') && audit.usedStockActiveFilter) {
+    regras.push('Produtos físicos ativos (sem duplicar fracionados)');
+    if (audit.usedPurchases && !audit.usedSales) {
+      regras.push('Compras recentes isoladas');
+    }
+  }
+
+  if (audit.tables.has('FLAN')) {
+    regras.push(audit.usedFlanReceberOnly ? 'Títulos a receber' : 'Títulos financeiros');
+    const excl: string[] = ['cancelados', 'refaturados'];
+    if (audit.usedFlanOfficialFilters) {
+      excl.push('previsões e vales');
+    }
+    if (audit.usedFlanNoCheque) {
+      excl.push('cheques vinculados');
+    }
+    regras.push(`Excluindo ${excl.join(', ')}`);
+  }
+
+  if (audit.tables.has('FEXTRATO')) {
+    regras.push('Contas ativas (cancelados excluídos)');
+    if (audit.usedTransfersExclusion) {
+      regras.push('Transferências internas entre contas isoladas');
+    }
+    if (audit.usedCardFees) {
+      regras.push('Taxas de cartão incluídas nas saídas');
+    }
+  }
+
+  if (regras.length > 0) {
+    items.push({ label: 'Regras do cálculo', value: Array.from(new Set(regras)).join(' · ') });
+  }
+
+  // 4. Base de custo ou preço (100% neutro — sem nome de relatório/tela do ERP)
+  if (audit.usedCost) {
+    const costLabel = audit.usedAvgCost
+      ? 'Custo Médio do cadastro'
+      : audit.usedHistoricalItemCost
+        ? 'Custo Unitário histórico do movimento'
+        : 'Custo Unitário Atual do cadastro';
+    items.push({
+      label: 'Base de custo',
+      value: audit.usedSales ? `${costLabel} · Margem s/ venda e Markup s/ custo` : costLabel,
+    });
+  } else if (audit.tables.has('TPRODUTO')) {
+    const priceLabel =
+      company?.businessRules?.itens?.tabelaPreco === 'PRECO2' ? 'Tabela de Preço 2' : 'Tabela de Preço 1';
+    items.push({ label: 'Base de preço', value: priceLabel });
+  }
+
+  if (audit.truncated) {
+    items.push({
+      label: 'Recorte exibido',
+      value: 'Listagem limitada aos principais registros; totais consolidados usam o período completo.',
+    });
+  }
+
+  if (items.length === 0) return null;
+
+  return {
+    type: 'criteria_footer',
+    title: 'Critérios do cálculo',
+    items,
+    meta: {
+      queriesCount: audit.queriesCount,
+      totalTimeMs: audit.totalTimeMs,
+      truncated: audit.truncated,
+    },
+  };
+}
+
 function toShortLabel(raw: string, maxLen: number = 34): string {
   const clean = String(raw || '').trim();
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen - 1).trim()}…`;
+}
+
+function formatShortDocNumber(raw?: unknown): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (/^\d+$/.test(clean)) {
+    return clean.replace(/^0+(?=\d)/, '');
+  }
+  return clean;
+}
+
+export function describeRichBlocksForModel(blocks: ChatContentBlock[]): string | undefined {
+  if (!blocks || blocks.length === 0) return undefined;
+
+  const descriptions: string[] = [];
+  for (const block of blocks) {
+    if (block.type === 'record_list') {
+      const count = block.items.length;
+      const totalInfo =
+        block.totalCount && block.totalCount > count
+          ? `${count} de ${block.totalCount} registros`
+          : `${count} ${count === 1 ? 'registro' : 'registros'}`;
+      descriptions.push(
+        `Lista visual "${block.title}" (${totalInfo}, com nome, documento/data e valor${block.footer ? ' + total exibido' : ''})`
+      );
+    } else if (block.type === 'chart_bar') {
+      descriptions.push(
+        `Gráfico de barras "${block.title}" (${block.items.length} ${block.items.length === 1 ? 'item' : 'itens'} com valores)`
+      );
+    } else if (block.type === 'kpi_summary') {
+      const metricLabels = [
+        block.primaryLabel,
+        ...(block.secondaryMetrics || []).map((m) => m.label),
+      ]
+        .filter(Boolean)
+        .join(', ');
+      descriptions.push(`Card de indicadores "${block.title}" (${metricLabels})`);
+    } else if (block.type === 'product_list') {
+      descriptions.push(
+        `Cards de produtos "${block.title || 'Produtos'}" (${block.items.length} ${block.items.length === 1 ? 'item' : 'itens'} com código, nome, preço e saldo)`
+      );
+    } else if (block.type === 'customer_list') {
+      descriptions.push(
+        `Cards de clientes "${block.title || 'Clientes'}" (${block.customers.length} ${block.customers.length === 1 ? 'cliente' : 'clientes'} com código, documento, cidade e WhatsApp)`
+      );
+    } else if (block.type === 'table') {
+      const cols = block.columns.map((c) => c.label).join(', ');
+      descriptions.push(
+        `Tabela "${block.title || 'Resultados'}" (${block.rows.length} linhas; colunas: ${cols})`
+      );
+    } else if (block.type === 'registration_link') {
+      descriptions.push(
+        'Card interativo com o link oficial de auto-cadastro (botões Copiar link e WhatsApp)'
+      );
+    }
+  }
+
+  if (descriptions.length === 0) return undefined;
+  return `${descriptions.join(' + ')} já exibido(s) automaticamente na interface abaixo da sua resposta. NÃO repita esses itens ou métricas em bullets/listas no texto; entregue apenas a conclusão direta e o insight principal em 1 a 2 linhas curtas.`;
 }
 
 function mapProductRows(rows: any[], itensConfig: ItensConfig): ItemProdutoDTO[] {
@@ -1067,15 +1707,34 @@ function buildRichBlocksFromTool(
     ];
 
     if (Array.isArray(cli.ULTIMAS_COMPRAS) && cli.ULTIMAS_COMPRAS.length > 0) {
+      const recentPurchases = cli.ULTIMAS_COMPRAS.slice(0, 6);
+      const sumPurchases = recentPurchases.reduce(
+        (acc: number, row: any) => acc + Number(row.VALORLIQUIDO || 0),
+        0
+      );
       blocks.push({
-        type: 'table',
+        type: 'record_list',
         title: 'Últimas compras',
-        columns: [
-          { key: 'NUMEROMOV', label: 'Doc', format: 'text' },
-          { key: 'DATAEMISSAO', label: 'Data', format: 'date' },
-          { key: 'VALORLIQUIDO', label: 'Valor', format: 'currency' },
-        ],
-        rows: cli.ULTIMAS_COMPRAS.slice(0, 6),
+        totalCount: cli.ULTIMAS_COMPRAS.length,
+        items: recentPurchases.map((row: any, idx: number) => {
+          const shortDoc = formatShortDocNumber(row.NUMEROMOV);
+          return {
+            id: String(row.IDMOV || row.NUMEROMOV || idx),
+            primary: shortDoc ? `Pedido #${shortDoc}` : 'Compra registrada',
+            date: row.DATAEMISSAO ? String(row.DATAEMISSAO).split('T')[0] : undefined,
+            value: Number(row.VALORLIQUIDO || 0),
+            valueFormat: 'currency' as const,
+          };
+        }),
+        ...(recentPurchases.length >= 2
+          ? {
+              footer: {
+                label: `Total (${recentPurchases.length} recentes)`,
+                value: Number(sumPurchases.toFixed(2)),
+                isCurrency: true,
+              },
+            }
+          : {}),
       });
     }
     return blocks;
@@ -1104,7 +1763,12 @@ function buildRichBlocksFromTool(
   }
 
   if (toolName === 'consultar_ranking_produtos') {
-    const items = queryData.slice(0, 8).map((row) => ({
+    const requestedLimit = Number(args.limite);
+    const displayLimit =
+      Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(Math.floor(requestedLimit), 15)
+        : 8;
+    const items = queryData.slice(0, displayLimit).map((row) => ({
       label: toShortLabel(String(row.DESCRICAO || row.CODPRD || 'Produto'), 42),
       value: Number(row.VALOR_TOTAL || 0),
       hint: `${Number(row.QTD_TOTAL || 0).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${String(row.UNIDADE || 'un').toLowerCase()}`,
@@ -1122,7 +1786,12 @@ function buildRichBlocksFromTool(
   }
 
   if (toolName === 'consultar_ranking_clientes') {
-    const items = queryData.slice(0, 8).map((row) => ({
+    const requestedLimit = Number(args.limite);
+    const displayLimit =
+      Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(Math.floor(requestedLimit), 15)
+        : 8;
+    const items = queryData.slice(0, displayLimit).map((row) => ({
       label: toShortLabel(String(row.NOME_CLIENTE || row.CODCFO || 'Cliente'), 40),
       value: Number(row.VALOR_TOTAL || 0),
       hint: `${Number(row.TOTAL_COMPRAS || 0)} compras`,
@@ -1202,12 +1871,21 @@ function buildRichBlocksFromTool(
             { label: 'Saídas', value: normalized.totalSaidas, isCurrency: true },
             { label: 'Qtd. entradas', value: normalized.qtdEntradas },
             { label: 'Qtd. saídas', value: normalized.qtdSaidas },
+            ...(normalized.totalTransferencias && normalized.totalTransferencias > 0
+              ? [
+                  {
+                    label: 'Transf. fechamento',
+                    value: normalized.totalTransferencias,
+                    isCurrency: true,
+                  },
+                ]
+              : []),
           ],
         },
       ];
 
       const chartItems = normalized.formas
-        .slice(0, 8)
+        .slice(0, 10)
         .map((f) => ({
           label: toShortLabel(f.nomeForma, 34),
           value: f.entradas > 0 ? f.entradas : f.saidas,
@@ -1231,23 +1909,55 @@ function buildRichBlocksFromTool(
     }
 
     if (normalized.length === 0) return [];
+    const shownMovements = normalized.slice(0, 8);
+    const sumMovements = shownMovements.reduce(
+      (acc: number, row: any) => acc + Number(row.VALOR_ABS ?? Math.abs(Number(row.VALOR || 0))),
+      0
+    );
     return [
       {
-        type: 'table',
+        type: 'record_list',
         title:
           tipoOp === 'saidas'
             ? 'Saídas detalhadas do caixa'
             : tipoOp === 'entradas'
               ? 'Entradas detalhadas do caixa'
               : 'Extrato detalhado do caixa',
-        columns: [
-          { key: 'HISTORICO', label: 'Histórico', format: 'text' },
-          { key: 'NOME_FORMA', label: 'Forma', format: 'text' },
-          ...(tipoOp === 'todos' ? [{ key: 'OPERACAO', label: 'Operação', format: 'text' as const }] : []),
-          { key: 'DATA_STR', label: 'Data', format: 'date' },
-          { key: 'VALOR_ABS', label: 'Valor', format: 'currency' },
-        ],
-        rows: normalized.slice(0, 8),
+        totalCount: normalized.length,
+        items: shownMovements.map((row: any, idx: number) => {
+          const isSaida = row.OPERACAO === 'Saída';
+          const historico = String(row.HISTORICO || '').trim();
+          const forma = String(row.NOME_FORMA || '').trim();
+          return {
+            id: String(row.IDEXTRATO || row.IDLAN || idx),
+            primary: historico || forma || 'Lançamento de caixa',
+            secondary: historico && forma ? forma : undefined,
+            date: row.DATA_STR || undefined,
+            value: Number(row.VALOR_ABS ?? Math.abs(Number(row.VALOR || 0))),
+            valueFormat: 'currency' as const,
+            valueTone: tipoOp === 'todos' ? (isSaida ? 'negative' : 'positive') : 'default',
+            ...(tipoOp === 'todos'
+              ? {
+                  badge: {
+                    label: isSaida ? 'Saída' : 'Entrada',
+                    tone: isSaida ? ('rose' as const) : ('emerald' as const),
+                  },
+                }
+              : {}),
+          };
+        }),
+        ...(tipoOp !== 'todos' && shownMovements.length >= 2
+          ? {
+              footer: {
+                label:
+                  normalized.length > shownMovements.length
+                    ? `Subtotal (${shownMovements.length} exibidos)`
+                    : `Total listado (${shownMovements.length})`,
+                value: Number(sumMovements.toFixed(2)),
+                isCurrency: true,
+              },
+            }
+          : {}),
       },
     ];
   }
@@ -1272,6 +1982,9 @@ function buildRichBlocksFromTool(
             { label: 'Em aberto', value: Number(row.TOTAL_VENDAS || 0) },
             { label: 'Faturados', value: Number(row.TOTAL_FATURADOS || 0) },
             { label: 'Valor faturado', value: Number(row.VALOR_FATURADOS || 0), isCurrency: true },
+            ...(row.TOTAL_EMITIDOS !== undefined
+              ? [{ label: 'Emitidos', value: Number(row.TOTAL_EMITIDOS || 0) }]
+              : []),
           ],
         },
       ];
@@ -1317,32 +2030,147 @@ function buildRichBlocksFromTool(
         },
       ];
     }
+    const shownBills = queryData.slice(0, 8);
+    const reqTipo = String(args.tipo || 'TODOS').trim().toUpperCase();
+    const hasReceber = shownBills.some(
+      (r) => String(r.TIPO || r.PAGREC || '').trim().toUpperCase() === 'R'
+    );
+    const hasPagar = shownBills.some(
+      (r) => String(r.TIPO || r.PAGREC || '').trim().toUpperCase() === 'P'
+    );
+    const isMixed = hasReceber && hasPagar;
+    const sumBills = shownBills.reduce(
+      (acc: number, r: any) => acc + Number(r.VALORABERTO ?? r.VALORORIGINAL ?? 0),
+      0
+    );
+    const billsTitle =
+      reqTipo === 'R' || reqTipo === 'RECEBER'
+        ? 'Contas a receber em aberto'
+        : reqTipo === 'P' || reqTipo === 'PAGAR'
+          ? 'Contas a pagar em aberto'
+          : 'Títulos financeiros em aberto';
+
     return [
       {
-        type: 'table',
-        title: 'Títulos financeiros em aberto',
-        columns: [
-          { key: 'NOMECFO', label: 'Cliente / Fornecedor', format: 'text' },
-          { key: 'DATAVENCIMENTO', label: 'Vencimento', format: 'date' },
-          { key: 'VALORABERTO', label: 'Em aberto', format: 'currency' },
-        ],
-        rows: queryData.slice(0, 8),
+        type: 'record_list',
+        title: billsTitle,
+        totalCount: queryData.length,
+        items: shownBills.map((row: any, idx: number) => {
+          const tipoRow = String(row.TIPO || row.PAGREC || '').trim().toUpperCase();
+          const isReceber = tipoRow === 'R';
+          return {
+            id: String(row.IDLAN || idx),
+            primary: String(row.NOMECFO || 'Não identificado').trim(),
+            docCode: row.NUMERODOCUMENTO
+              ? String(row.NUMERODOCUMENTO).trim()
+              : row.IDLAN
+                ? String(row.IDLAN)
+                : undefined,
+            date: row.DATAVENCIMENTO ? String(row.DATAVENCIMENTO).split('T')[0] : undefined,
+            dateLabel: 'Venc.',
+            value: Number(row.VALORABERTO ?? row.VALORORIGINAL ?? 0),
+            valueFormat: 'currency' as const,
+            ...(isMixed && (tipoRow === 'R' || tipoRow === 'P')
+              ? {
+                  badge: {
+                    label: isReceber ? 'A Receber' : 'A Pagar',
+                    tone: isReceber ? ('emerald' as const) : ('amber' as const),
+                  },
+                }
+              : {}),
+          };
+        }),
+        ...(!isMixed && shownBills.length >= 2
+          ? {
+              footer: {
+                label:
+                  queryData.length > shownBills.length
+                    ? `Subtotal (${shownBills.length} títulos)`
+                    : `Total listado (${shownBills.length})`,
+                value: Number(sumBills.toFixed(2)),
+                isCurrency: true,
+              },
+            }
+          : {}),
       },
     ];
   }
 
   if (toolName === 'consultar_pedidos_orcamentos') {
+    const tipoOp = String(args.tipoOperacao || 'venda').toLowerCase().trim();
+    const isOrcamento = tipoOp === 'orcamento' || tipoOp === 'orcamentos' || tipoOp === 'cotacao';
+    const ord = String(args.ordenarPor || '').toLowerCase().trim();
+    const isByValue =
+      ord === 'valor' ||
+      ord === 'maior_valor' ||
+      ord === 'valor_desc' ||
+      ord === 'faturamento' ||
+      ord === 'ranking' ||
+      ord === 'maiores';
+    const requestedLimit = Number(args._displayLimite || args.limite);
+    const displayLimit =
+      Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(Math.floor(requestedLimit), 20)
+        : isByValue
+          ? 5
+          : 8;
+    const shownOrders = queryData.slice(0, displayLimit);
+    const sumOrders = shownOrders.reduce(
+      (acc: number, row: any) => acc + Number(row.VALORLIQUIDO || 0),
+      0
+    );
+    const resolveQuoteBadgeTone = (desc: string): 'emerald' | 'amber' | 'neutral' => {
+      const lower = desc.toLowerCase();
+      if (lower.includes('faturad') || lower.includes('atendid')) return 'emerald';
+      if (lower.includes('parcial') || lower.includes('aberto')) return 'amber';
+      return 'neutral';
+    };
+
     return [
       {
-        type: 'table',
-        title: args.tipoOperacao === 'venda' ? 'Pedidos faturados' : 'Orçamentos localizados',
-        columns: [
-          { key: 'NUMEROMOV', label: 'Doc', format: 'text' },
-          { key: 'NOME_CLIENTE', label: 'Cliente', format: 'text' },
-          { key: 'VALORLIQUIDO', label: 'Valor', format: 'currency' },
-          { key: 'DESCRICAO_STATUS_PEDIDO', label: 'Status', format: 'text' },
-        ],
-        rows: queryData.slice(0, 8),
+        type: 'record_list',
+        title: isOrcamento
+          ? isByValue
+            ? 'Maiores orçamentos do período'
+            : 'Orçamentos localizados'
+          : isByValue
+            ? 'Maiores vendas do período'
+            : 'Vendas faturadas',
+        ranked: isByValue,
+        totalCount: queryData.length,
+        items: shownOrders.map((row: any, idx: number) => {
+          const statusDesc = String(row.DESCRICAO_STATUS_PEDIDO || '').trim();
+          const vendedor = row.VENDEDOR ? String(row.VENDEDOR).trim() : '';
+          return {
+            id: String(row.IDMOV || row.NUMEROMOV || idx),
+            primary: String(row.NOME_CLIENTE || 'Cliente não identificado').trim(),
+            secondary: vendedor || undefined,
+            docCode: row.NUMEROMOV ? String(row.NUMEROMOV).trim() : undefined,
+            date: row.DATAEMISSAO ? String(row.DATAEMISSAO).split('T')[0] : undefined,
+            value: Number(row.VALORLIQUIDO || 0),
+            valueFormat: 'currency' as const,
+            ...(isOrcamento && statusDesc
+              ? {
+                  badge: {
+                    label: statusDesc,
+                    tone: resolveQuoteBadgeTone(statusDesc),
+                  },
+                }
+              : {}),
+          };
+        }),
+        ...(shownOrders.length >= 2
+          ? {
+              footer: {
+                label:
+                  queryData.length > shownOrders.length
+                    ? `Subtotal (${shownOrders.length} exibid${isOrcamento ? 'os' : 'as'})`
+                    : `Total listado (${shownOrders.length})`,
+                value: Number(sumOrders.toFixed(2)),
+                isCurrency: true,
+              },
+            }
+          : {}),
       },
     ];
   }
@@ -1356,12 +2184,65 @@ function buildContextualSuggestions(
   toolOutputs: Map<string, any[]>,
   company?: CompanyDTO,
   userRole?: string,
-  perms?: RolePermissions
+  perms?: RolePermissions,
+  mode: CopilotMode = 'direta'
 ): string[] {
   const isVendedor = userRole === 'vendedor' || perms?.copilot_escopo === 'individual';
+  const isDiretorOrAdmin = !isVendedor && (userRole === 'admin' || userRole === 'diretor');
   const canSeeReceber = !isVendedor && perms?.ver_financeiro_receber !== false;
   const canSeePagar = !isVendedor && perms?.ver_financeiro_pagar !== false;
+  const canSeeCaixa =
+    !isVendedor &&
+    perms?.ver_caixa !== false &&
+    company?.businessRules?.financeiro?.exibirRecebimentos !== false;
   const lastTool = toolsUsed[toolsUsed.length - 1];
+
+  // No Modo Avançada: exatamente 2 chips curtos (<= 28 chars) de aprofundamento real da análise atual
+  if (mode === 'avancada' && !isVendedor) {
+    if (lastTool === 'consultar_pedidos_orcamentos') {
+      return isDiretorOrAdmin
+        ? ['Margem e itens dessas vendas', 'Concentração por cliente']
+        : ['Itens dessas maiores vendas', 'Concentração por cliente'];
+    }
+    if (lastTool === 'consultar_resumo_vendas' || lastTool === 'consultar_vendas_por_mes') {
+      return isDiretorOrAdmin
+        ? ['Falsos campeões de margem', 'Mapa de calor da loja']
+        : ['Mapa de calor da loja', 'Índice de devoluções'];
+    }
+    if (
+      lastTool === 'consultar_ranking_produtos' ||
+      lastTool === 'consultar_itens' ||
+      lastTool === 'consultar_posicao_estoque'
+    ) {
+      return isDiretorOrAdmin
+        ? ['Estoque encalhado (>180d)', 'Custo subiu sem reajuste']
+        : ['Itens em risco de ruptura', 'Cesta de compras (cross-sell)'];
+    }
+    if (
+      lastTool === 'consultar_ranking_clientes' ||
+      lastTool === 'consultar_clientes_erp' ||
+      lastTool === 'consultar_historico_cliente'
+    ) {
+      return canSeeReceber
+        ? ['Pagadores crônicos (12m)', 'Recorrentes inativos (>60d)']
+        : ['Recorrentes inativos (>60d)', 'Funil de orçamentos'];
+    }
+    if (
+      lastTool === 'consultar_fluxo_financeiro' ||
+      lastTool === 'consultar_extratos_formas_pagamento'
+    ) {
+      if (isDiretorOrAdmin && canSeePagar && canSeeCaixa) {
+        return ['Faturei X, cadê o dinheiro?', 'Aging list de inadimplência'];
+      }
+      return ['Aging list de inadimplência', 'Pagadores crônicos (12m)'];
+    }
+    if (isDiretorOrAdmin) {
+      return canSeePagar && canSeeCaixa
+        ? ['Falsos campeões de margem', 'Faturei X, cadê o dinheiro?']
+        : ['Falsos campeões de margem', 'Custo subiu sem reajuste'];
+    }
+    return ['Itens em risco de ruptura', 'Funil de orçamentos'];
+  }
 
   if (lastTool === 'consultar_ranking_produtos') {
     const rows = toolOutputs.get('consultar_ranking_produtos') || [];
@@ -1566,13 +2447,11 @@ export async function askCopilotStream(
       'gemini-3.5-flash-lite',
       'gemini-3.8-flash',
       'gemini-3.5-flash',
-      'gemini-2.0-flash',
-      'gemini-2.0-flash-lite',
     ])
   );
 
-  // Janela enxuta de histórico (últimos 6 turnos) para boa continuidade sem estourar TPM gratuito
-  const historySliceLimit = effectiveMode === 'avancada' ? 900 : 600;
+  // Janela enxuta de histórico (últimos 6 turnos), acomodando resumo compacto dos blocos visuais para perguntas de acompanhamento
+  const historySliceLimit = effectiveMode === 'avancada' ? 1600 : 1200;
   const recentHistory = (history || [])
     .slice(-6)
     .filter((h) => h.content && (h.role === 'user' || h.role === 'assistant' || h.role === 'model'))
@@ -1606,6 +2485,8 @@ export async function askCopilotStream(
 
   for (const model of candidateModels) {
     let emittedAnyDelta = false;
+    let emittedEarlyBlocks = false;
+    let lastEmittedBlocksCount = 0;
 
     try {
       console.log(`[Copilot] Consultando Gemini (${model}) [modo=${effectiveMode}]...`);
@@ -1613,8 +2494,29 @@ export async function askCopilotStream(
       let currentContents: any[] = [...initialContents];
       let tableData: any[] | undefined = undefined;
       const collectedBlocks: ChatContentBlock[] = [];
+      const maxContentBlocks = effectiveMode === 'avancada' ? 1 : 3;
       const toolsUsed: string[] = [];
       const toolOutputs = new Map<string, any[]>();
+      const analyticalAudit: AnalyticalAuditState = {
+        queriesCount: 0,
+        totalTimeMs: 0,
+        truncated: false,
+        tables: new Set<string>(),
+        usedSales: false,
+        usedQuotes: false,
+        usedCost: false,
+        usedHistoricalItemCost: false,
+        usedAvgCost: false,
+        usedReturns: false,
+        usedPurchases: false,
+        usedPurchaseReturns: false,
+        usedStockActiveFilter: false,
+        usedTransfersExclusion: false,
+        usedCardFees: false,
+        usedFlanOfficialFilters: false,
+        usedFlanReceberOnly: false,
+        usedFlanNoCheque: false,
+      };
       const MAX_TOOL_TURNS = effectiveMode === 'avancada' ? 6 : 4;
       const queryTimeoutMs = effectiveMode === 'avancada' ? 15000 : 10000;
       let finalText = '';
@@ -1694,7 +2596,15 @@ export async function askCopilotStream(
               continue;
             }
             const linkBlocks = buildRichBlocksFromTool(rawToolName, args, [], company);
-            collectedBlocks.push(...linkBlocks);
+            const slotsAvailable = Math.max(0, maxContentBlocks - collectedBlocks.length);
+            const acceptedLinkBlocks = slotsAvailable > 0 ? linkBlocks.slice(0, slotsAvailable) : [];
+            if (acceptedLinkBlocks.length > 0) {
+              collectedBlocks.push(...acceptedLinkBlocks);
+              emittedEarlyBlocks = true;
+              lastEmittedBlocksCount = collectedBlocks.length;
+              emit({ type: 'blocks', blocks: [...collectedBlocks], tableData });
+            }
+            const linkVisualHint = describeRichBlocksForModel(acceptedLinkBlocks);
             toolResultsParts.push({
               functionResponse: {
                 name: rawToolName,
@@ -1705,6 +2615,7 @@ export async function askCopilotStream(
                     slug: company.slug,
                     modo: company.businessRules.cadastro_clientes.modo || 'pre_aprovacao',
                     mensagem: 'Card interativo com link oficial de auto-cadastro preparado para o usuário.',
+                    ...(linkVisualHint ? { visualizacaoNaTela: linkVisualHint } : {}),
                   },
                 },
               },
@@ -1734,6 +2645,39 @@ export async function askCopilotStream(
             }
             if (toolName === 'consultar_historico_cliente') {
               args.incluirFinanceiro = !isVendedor && perms.ver_financeiro_receber !== false;
+            }
+            if (toolName === 'consultar_pedidos_orcamentos' || toolName === 'consultar_resumo_vendas') {
+              const tipoOp = String(args.tipoOperacao || 'venda').toLowerCase().trim();
+              const isOrcamento =
+                tipoOp === 'orcamento' || tipoOp === 'orcamentos' || tipoOp === 'cotacao';
+              if (!isOrcamento && args.statusPedido !== undefined) {
+                // No ERP TGA, STATUSPEDIDO ('D'/'P'/'A') aplica-se apenas a orçamentos;
+                // vendas válidas (ex.: 2.2.03) mantêm STATUSPEDIDO = 'D' mesmo quando quitadas.
+                delete args.statusPedido;
+              }
+            }
+            if (toolName === 'consultar_pedidos_orcamentos') {
+              const ord = String(args.ordenarPor || '').toLowerCase().trim();
+              const isByValue =
+                ord === 'valor' ||
+                ord === 'maior_valor' ||
+                ord === 'valor_desc' ||
+                ord === 'faturamento' ||
+                ord === 'ranking' ||
+                ord === 'maiores' ||
+                ord === 'menor_valor' ||
+                ord === 'valor_asc' ||
+                ord === 'menores';
+              const requestedLimit = Number(args.limite);
+              const normalizedLimit =
+                Number.isFinite(requestedLimit) && requestedLimit > 0
+                  ? Math.min(Math.floor(requestedLimit), 50)
+                  : isByValue
+                    ? 5
+                    : 8;
+              args._displayLimite = normalizedLimit;
+              // Garante margem de fallback em memória para agentes antigos que ainda não ordenam por valor no SQL
+              args.limite = isByValue ? Math.max(normalizedLimit, 200) : normalizedLimit;
             }
           } else if (toolName === 'consultar_fluxo_financeiro') {
             if (isVendedor) {
@@ -1806,6 +2750,7 @@ export async function askCopilotStream(
           } else if (toolName === 'consultar_itens' || toolName === 'consultar_posicao_estoque') {
             const itensCfg = company?.businessRules?.itens;
             args.tabelaSaldo = itensCfg?.exibirSaldoFisico === false ? 'saldo2' : 'saldo1';
+            args.tabelaPreco = itensCfg?.tabelaPreco === 'PRECO2' ? 'PRECO2' : 'PRECO1';
           }
 
           // Blindagem estrita do SQL livre (exclusivo do modo Análise Avançada + whitelist RBAC)
@@ -1849,6 +2794,7 @@ export async function askCopilotStream(
             args.allowedTables = schemaContext.allowedTables;
             args.allowCostColumns = schemaContext.allowCostColumns;
             args.timeoutSeconds = 12;
+            (args as any)._auditTables = validation.referencedTables || [];
           }
 
           console.log(
@@ -1857,8 +2803,246 @@ export async function askCopilotStream(
           );
 
           try {
-            const queryData = await manager.sendQuery(companyId, toolName, args, queryTimeoutMs);
+            const agentArgs = { ...args };
+            delete agentArgs._displayLimite;
+            delete agentArgs._auditTables;
+            const queryStartedAt = Date.now();
+            let queryData = await manager.sendQuery(companyId, toolName, agentArgs, queryTimeoutMs);
+            const queryElapsedMs = Math.max(1, Date.now() - queryStartedAt);
 
+            if (effectiveMode === 'avancada') {
+              analyticalAudit.queriesCount += 1;
+              analyticalAudit.totalTimeMs += queryElapsedMs;
+              const localTodayIso = getLocalDateString(company);
+
+              // Captura período e filtros concretos de args das ferramentas prontas
+              if (!analyticalAudit.periodStart && typeof args.dataInicio === 'string' && args.dataInicio.trim()) {
+                analyticalAudit.periodStart = args.dataInicio.trim();
+              }
+              if (!analyticalAudit.periodEnd && typeof args.dataFim === 'string' && args.dataFim.trim()) {
+                analyticalAudit.periodEnd = args.dataFim.trim();
+              }
+              if (!analyticalAudit.vendedorFilter && typeof args.vendedorId === 'string' && args.vendedorId.trim()) {
+                analyticalAudit.vendedorFilter = args.vendedorId.trim();
+              }
+              if (!analyticalAudit.caixaFilter && typeof args.codCaixa === 'string' && args.codCaixa.trim()) {
+                analyticalAudit.caixaFilter = args.codCaixa.trim();
+              }
+
+              if (toolName === 'executar_consulta_leitura_segura') {
+                const executedSqlUpper = String(args.sql || '').toUpperCase();
+                const refTables: string[] = Array.isArray((args as any)._auditTables)
+                  ? (args as any)._auditTables
+                  : [];
+                for (const t of refTables) {
+                  analyticalAudit.tables.add(t);
+                }
+                if (!analyticalAudit.periodStart) {
+                  const sqlPeriod = extractSqlPeriodForAudit(String(args.sql || ''), localTodayIso);
+                  if (sqlPeriod.start) analyticalAudit.periodStart = sqlPeriod.start;
+                  if (sqlPeriod.end) analyticalAudit.periodEnd = sqlPeriod.end;
+                  if (sqlPeriod.relativeDays) analyticalAudit.relativeDays = sqlPeriod.relativeDays;
+                }
+                const filialMatch = /\bCODFILIAL\s*=\s*'?(\d+)'?/.exec(executedSqlUpper);
+                if (filialMatch && !analyticalAudit.filialFilter) {
+                  analyticalAudit.filialFilter = filialMatch[1];
+                }
+                if (refTables.includes('TMOV') || refTables.includes('TMOVITENS')) {
+                  const hasQuoteMarkers = /'2\.1\.|STATUSPEDIDO/.test(executedSqlUpper);
+                  const hasPurchaseMarkers = /'1\.[123]\.|1\.[123]\./.test(executedSqlUpper);
+                  const hasSalesMarkers = /'2\.2\.|2\.2\./.test(executedSqlUpper);
+                  if (hasQuoteMarkers) {
+                    analyticalAudit.usedQuotes = true;
+                  }
+                  if (
+                    hasSalesMarkers ||
+                    (!hasPurchaseMarkers && !hasQuoteMarkers && /VALORLIQUIDO|VALORTOTALITEM/.test(executedSqlUpper))
+                  ) {
+                    analyticalAudit.usedSales = true;
+                  }
+                }
+                if (/\b(?:CUSTOUNITARIO|CUSTOMEDIO|ULTPRECOCOMPRA|PONTOEQ|TPRODCUSTOHIST|TPLANILHAPRECO)\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedCost = true;
+                }
+                if (/\b[A-Z0-9_]+\.CUSTOMEDIO\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedAvgCost = true;
+                }
+                if (/\b(?:I|IT|ITEM)\.CUSTOUNITARIO\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedHistoricalItemCost = true;
+                }
+                if (/'2\.3\.|2\.3\./.test(executedSqlUpper)) {
+                  analyticalAudit.usedReturns = true;
+                }
+                if (/'1\.3\.|1\.3\./.test(executedSqlUpper)) {
+                  analyticalAudit.usedPurchaseReturns = true;
+                }
+                if (/'1\.2\.|1\.2\./.test(executedSqlUpper)) {
+                  analyticalAudit.usedPurchases = true;
+                }
+                if (/\bCODPRDPRINCIPAL\s+IS\s+NULL\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedStockActiveFilter = true;
+                }
+                if (/\b(?:IDEXTTRANSF|CODCAIXATRANSF)\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedTransfersExclusion = true;
+                }
+                if (/\bETAXACARTAO\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedCardFees = true;
+                }
+                if (/\bCLASSIFICACAO\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedFlanOfficialFilters = true;
+                }
+                if (/\bPAGREC\s*=\s*'R'/.test(executedSqlUpper) && !/\bPAGREC\s*=\s*'P'/.test(executedSqlUpper)) {
+                  analyticalAudit.usedFlanReceberOnly = true;
+                }
+                if (/\bNUMEROCHEQUE\b/.test(executedSqlUpper)) {
+                  analyticalAudit.usedFlanNoCheque = true;
+                }
+                if (Array.isArray(queryData)) {
+                  if (queryData.length >= 30) {
+                    analyticalAudit.truncated = true;
+                  }
+                  const summaryIsSingleRow =
+                    analyticalAudit.baseSummary?.startsWith('1 registro') ||
+                    analyticalAudit.baseSummary?.startsWith('1 grupo');
+                  if (queryData.length > 0 && (!analyticalAudit.baseSummary || (summaryIsSingleRow && queryData.length > 1))) {
+                    analyticalAudit.baseSummary = `${queryData.length} ${
+                      queryData.length === 1 ? 'registro retornado' : 'registros retornados'
+                    } no recorte`;
+                  }
+                }
+              } else if (toolName === 'consultar_resumo_vendas') {
+                const isOrc = String(args.tipoOperacao || 'venda').toLowerCase().includes('orcam');
+                analyticalAudit.tables.add('TMOV');
+                if (isOrc) analyticalAudit.usedQuotes = true;
+                else analyticalAudit.usedSales = true;
+                const firstRow = Array.isArray(queryData) ? queryData[0] : null;
+                const qtdMovs = Number(
+                  firstRow?.QUANTIDADE_VENDAS ??
+                    firstRow?.TOTAL_VENDAS ??
+                    firstRow?.QTD_VENDAS ??
+                    firstRow?.QUANTIDADE ??
+                    0
+                );
+                if (qtdMovs > 0 && !analyticalAudit.baseSummary) {
+                  analyticalAudit.baseSummary = `${qtdMovs.toLocaleString('pt-BR')} ${
+                    isOrc ? 'orçamentos válidos' : 'vendas válidas'
+                  } no período`;
+                }
+              } else if (toolName === 'consultar_pedidos_orcamentos') {
+                const isOrc = String(args.tipoOperacao || 'venda').toLowerCase().includes('orcam');
+                analyticalAudit.tables.add('TMOV');
+                if (isOrc) analyticalAudit.usedQuotes = true;
+                else analyticalAudit.usedSales = true;
+                if (Array.isArray(queryData) && queryData.length > 0) {
+                  const ord = String(args.ordenarPor || '').toLowerCase().trim();
+                  const shownLimit = Number(args._displayLimite) || Math.min(queryData.length, 5);
+                  const requestedFetchLimit = Number(args.limite) || 0;
+                  const hitFetchLimit = requestedFetchLimit > 0 && queryData.length >= requestedFetchLimit;
+                  const sortHint =
+                    ord.includes('valor') || ord.includes('maior') || ord.includes('ranking')
+                      ? `Top ${Math.min(shownLimit, queryData.length)} por maior valor líquido`
+                      : 'ordenado por data de emissão';
+                  analyticalAudit.baseSummary = hitFetchLimit
+                    ? `${sortHint} (amostra limitada aos ${queryData.length} principais)`
+                    : `${queryData.length.toLocaleString('pt-BR')} ${
+                        isOrc ? 'orçamentos válidos' : 'vendas válidas'
+                      } · ${sortHint}`;
+                }
+              } else if (
+                toolName === 'consultar_vendas_por_mes' ||
+                toolName === 'consultar_ranking_produtos' ||
+                toolName === 'consultar_ranking_clientes' ||
+                toolName === 'consultar_historico_cliente'
+              ) {
+                analyticalAudit.tables.add('TMOV');
+                analyticalAudit.usedSales = true;
+                if (!analyticalAudit.baseSummary && Array.isArray(queryData) && queryData.length > 0) {
+                  const labelMap: Record<string, string> = {
+                    consultar_vendas_por_mes: `${queryData.length} meses consolidados`,
+                    consultar_ranking_produtos: `Top ${queryData.length} produtos por faturamento líquido`,
+                    consultar_ranking_clientes: `Top ${queryData.length} clientes por faturamento líquido`,
+                    consultar_historico_cliente: 'Histórico consolidado do cliente',
+                  };
+                  analyticalAudit.baseSummary = labelMap[toolName];
+                }
+              } else if (
+                toolName === 'consultar_itens' ||
+                toolName === 'consultar_posicao_estoque'
+              ) {
+                analyticalAudit.tables.add('TPRODUTO');
+                analyticalAudit.usedStockActiveFilter = true;
+                const firstRow = Array.isArray(queryData) ? queryData[0] : null;
+                if (firstRow?.TOTAL_PRODUTOS_ATIVOS && !analyticalAudit.baseSummary) {
+                  analyticalAudit.baseSummary = `${Number(firstRow.TOTAL_PRODUTOS_ATIVOS).toLocaleString('pt-BR')} produtos físicos ativos`;
+                }
+              } else if (toolName === 'consultar_fluxo_financeiro') {
+                analyticalAudit.tables.add('FLAN');
+                analyticalAudit.usedFlanOfficialFilters = true;
+                if (String(args.tipo || '').toUpperCase().startsWith('R')) {
+                  analyticalAudit.usedFlanReceberOnly = true;
+                }
+                if (Array.isArray(queryData) && queryData.length > 0 && !analyticalAudit.baseSummary) {
+                  analyticalAudit.baseSummary = `${queryData.length.toLocaleString('pt-BR')} ${
+                    args.consolidado ? 'grupos consolidados' : 'títulos avaliados'
+                  }`;
+                }
+              } else if (toolName === 'consultar_extratos_formas_pagamento') {
+                analyticalAudit.tables.add('FEXTRATO');
+                if (Array.isArray(queryData) && queryData.length > 0 && !analyticalAudit.baseSummary) {
+                  analyticalAudit.baseSummary = `${queryData.length.toLocaleString('pt-BR')} lançamentos de caixa`;
+                }
+              }
+            }
+
+            // Normalização defensiva para vendas individuais (compatível com agentes novos e antigos)
+            if (toolName === 'consultar_pedidos_orcamentos' && Array.isArray(queryData)) {
+              const tipoOp = String(args.tipoOperacao || 'venda').toLowerCase().trim();
+              const isOrcamento =
+                tipoOp === 'orcamento' || tipoOp === 'orcamentos' || tipoOp === 'cotacao';
+              const ord = String(args.ordenarPor || '').toLowerCase().trim();
+
+              const saleStatusLabels: Record<string, string> = {
+                Q: 'Quitado',
+                F: 'Faturado',
+                P: 'Parc. Quitado',
+                R: 'Refaturado',
+                A: 'A Faturar',
+                N: 'Faturado',
+              };
+
+              queryData = queryData.map((row: any) => {
+                if (!row || typeof row !== 'object') return row;
+                const normalizedRow: Record<string, any> = {
+                  ...row,
+                  DATAEMISSAO: row.DATAEMISSAO ? String(row.DATAEMISSAO).split('T')[0] : row.DATAEMISSAO,
+                };
+                if (!isOrcamento) {
+                  const stCode = String(row.STATUS || '').trim().toUpperCase();
+                  normalizedRow.DESCRICAO_STATUS_PEDIDO = saleStatusLabels[stCode] || 'Faturado';
+                  delete normalizedRow.STATUSPEDIDO;
+                }
+                return normalizedRow;
+              });
+
+              if (
+                ord === 'valor' ||
+                ord === 'maior_valor' ||
+                ord === 'valor_desc' ||
+                ord === 'faturamento' ||
+                ord === 'ranking' ||
+                ord === 'maiores'
+              ) {
+                queryData.sort(
+                  (a: any, b: any) => Number(b?.VALORLIQUIDO || 0) - Number(a?.VALORLIQUIDO || 0)
+                );
+              } else if (ord === 'menor_valor' || ord === 'valor_asc' || ord === 'menores') {
+                queryData.sort(
+                  (a: any, b: any) => Number(a?.VALORLIQUIDO || 0) - Number(b?.VALORLIQUIDO || 0)
+                );
+              }
+            }
+
+            let acceptedToolBlocks: ChatContentBlock[] = [];
             if (Array.isArray(queryData) && queryData.length > 0) {
               toolOutputs.set(toolName, queryData);
               const maxTableRows =
@@ -1866,13 +3050,55 @@ export async function askCopilotStream(
                   ? 12
                   : toolName === 'executar_consulta_leitura_segura'
                     ? 20
-                    : 8;
+                    : toolName === 'consultar_pedidos_orcamentos'
+                      ? Math.min(Math.max(Number(args._displayLimite) || 8, 1), 20)
+                      : 8;
               if (!tableData) {
                 tableData = queryData.slice(0, maxTableRows);
               }
               const blocks = buildRichBlocksFromTool(toolName, args, queryData, company);
-              if (blocks.length > 0) {
-                collectedBlocks.push(...blocks);
+              const preparedBlocks =
+                effectiveMode === 'avancada' ? enrichAdvancedBlocks(blocks, toolOutputs) : blocks;
+
+              const isSingleRowSummaryBlock = (b?: ChatContentBlock): boolean => {
+                if (!b) return false;
+                if (b.type === 'table') return b.rows.length <= 1;
+                if (b.type === 'chart_bar') return b.items.length <= 1;
+                return b.type === 'kpi_summary';
+              };
+              const isMultiRowDetailBlock = (b?: ChatContentBlock): boolean => {
+                if (!b) return false;
+                if (b.type === 'table') return b.rows.length > 1;
+                if (b.type === 'record_list') return b.items.length > 1;
+                if (b.type === 'chart_bar') return b.items.length > 1;
+                if (b.type === 'product_list') return b.items.length > 1;
+                return false;
+              };
+
+              const slotsAvailable = Math.max(0, maxContentBlocks - collectedBlocks.length);
+              if (slotsAvailable > 0) {
+                acceptedToolBlocks = preparedBlocks.slice(0, slotsAvailable);
+                if (acceptedToolBlocks.length > 0) {
+                  collectedBlocks.push(...acceptedToolBlocks);
+                  emittedEarlyBlocks = true;
+                  lastEmittedBlocksCount = collectedBlocks.length;
+                  // Streaming antecipado: exibe o bloco visual imediatamente após o retorno do ERP
+                  emit({ type: 'blocks', blocks: [...collectedBlocks], tableData });
+                }
+              } else if (
+                effectiveMode === 'avancada' &&
+                collectedBlocks.length === 1 &&
+                isSingleRowSummaryBlock(collectedBlocks[0]) &&
+                isMultiRowDetailBlock(preparedBlocks[0])
+              ) {
+                // Em análises multi-query (1ª consulta âncora de 1 linha + 2ª consulta Top N),
+                // promove a tabela/ranking multi-linha para o card visual principal (a âncora vai na tese em negrito)
+                collectedBlocks[0] = preparedBlocks[0];
+                acceptedToolBlocks = [preparedBlocks[0]];
+                tableData = queryData.slice(0, maxTableRows);
+                emittedEarlyBlocks = true;
+                lastEmittedBlocksCount = collectedBlocks.length;
+                emit({ type: 'blocks', blocks: [...collectedBlocks], tableData });
               }
             }
 
@@ -1885,7 +3111,18 @@ export async function askCopilotStream(
                 envelopeForModel = formatToolOutputForModel(normalized, 8);
               } else {
                 const totalFormas = normalized.formas.length;
-                const formasLimitadas = normalized.formas.slice(0, 10);
+                const formasLimitadas = normalized.formas.slice(0, 15);
+                const avisos: string[] = [];
+                if (totalFormas > formasLimitadas.length) {
+                  avisos.push(
+                    `Os totais gerais (totalEntradas, totalSaidas, saldoLiquido) consideram todas as ${totalFormas} formas; a lista detalhada exibe as ${formasLimitadas.length} principais.`
+                  );
+                }
+                if (normalized.totalTransferencias && normalized.totalTransferencias > 0) {
+                  avisos.push(
+                    'IMPORTANTE: totalSaidas representa apenas saídas operacionais reais (excluindo transferências internas de fechamento/depósito, informadas separadamente em totalTransferencias). JAMAIS some totalTransferencias como saída/despesa real. Quando o usuário perguntar valores de grupos específicos (ex.: Pix, Cartão, Dinheiro), informe explicitamente os subtotais exatos das modalidades correspondentes (ex.: somando PIX + API PIX ou Crédito + Débito TEF com clareza).'
+                  );
+                }
                 envelopeForModel =
                   totalFormas === 0
                     ? {
@@ -1900,11 +3137,7 @@ export async function askCopilotStream(
                         totalRegistros: totalFormas,
                         exibindo: formasLimitadas.length,
                         truncado: totalFormas > formasLimitadas.length,
-                        ...(totalFormas > formasLimitadas.length
-                          ? {
-                              aviso: `Os totais gerais (totalEntradas, totalSaidas, saldoLiquido) consideram todas as ${totalFormas} formas; a lista detalhada exibe as ${formasLimitadas.length} principais.`,
-                            }
-                          : {}),
+                        ...(avisos.length > 0 ? { aviso: avisos.join(' ') } : {}),
                         dados: {
                           ...normalized,
                           formas: formasLimitadas,
@@ -1912,13 +3145,100 @@ export async function askCopilotStream(
                       };
               }
             } else {
+              const requestedAiLimit = Number(args._displayLimite || args.limite);
               const maxAiRows =
-                toolName === 'consultar_vendas_por_mes'
-                  ? 12
-                  : toolName === 'executar_consulta_leitura_segura'
-                    ? 30
-                    : 6;
-              envelopeForModel = formatToolOutputForModel(queryData, maxAiRows);
+                toolName === 'consultar_vendedores_erp'
+                  ? 100
+                  : toolName === 'consultar_vendas_por_mes'
+                    ? 12
+                    : toolName === 'executar_consulta_leitura_segura'
+                      ? 30
+                      : toolName === 'consultar_pedidos_orcamentos' ||
+                          toolName === 'consultar_ranking_produtos' ||
+                          toolName === 'consultar_ranking_clientes'
+                        ? Math.min(
+                            Math.max(Number.isFinite(requestedAiLimit) && requestedAiLimit > 0 ? requestedAiLimit : 6, 6),
+                            20
+                          )
+                        : 6;
+              let modelData = queryData;
+              const isResumoOrcamento =
+                toolName === 'consultar_resumo_vendas' &&
+                String(args.tipoOperacao || '').toLowerCase().includes('orcamento');
+
+              if (toolName === 'consultar_itens' && Array.isArray(queryData)) {
+                const itensCfg = company?.businessRules?.itens;
+                const usePreco2 = itensCfg?.tabelaPreco === 'PRECO2';
+                const showFisico = itensCfg?.exibirSaldoFisico !== false;
+                const showFiscal = Boolean(itensCfg?.exibirSaldoFiscal);
+                modelData = queryData.map((row: any) => ({
+                  CODIGO: row.CODIGO,
+                  NOME: row.NOME,
+                  UNIDADE: row.UNIDADE,
+                  PRECO_VENDA: Number(usePreco2 ? (row.PRECO2 ?? row.PRECO1 ?? 0) : (row.PRECO1 ?? 0)),
+                  ...(showFisico ? { SALDO_FISICO: Number(row.SALDO_FISICO ?? 0) } : {}),
+                  ...(showFiscal ? { SALDO_FISCAL: Number(row.SALDO_FISCAL ?? 0) } : {}),
+                  ...(row.CODIGO_BARRAS ? { CODIGO_BARRAS: row.CODIGO_BARRAS } : {}),
+                }));
+              } else if (isResumoOrcamento && Array.isArray(queryData)) {
+                modelData = queryData.map((row: any) => {
+                  const pipelineAberto = Number(row.TOTAL_VENDAS || 0);
+                  const parciais = Number(row.TOTAL_PARCIAIS || 0);
+                  const emAbertoSemAtendimento = Math.max(pipelineAberto - parciais, 0);
+                  const faturados = Number(row.TOTAL_FATURADOS || 0);
+                  const emitidos = Number(row.TOTAL_EMITIDOS ?? pipelineAberto + faturados);
+                  return {
+                    ORCAMENTOS_EMITIDOS_TOTAL: emitidos,
+                    VALOR_TOTAL_EMITIDO: Number(row.VALOR_EMITIDO || 0),
+                    ORCAMENTOS_EM_ABERTO_TOTAL_PIPELINE: pipelineAberto,
+                    VALOR_PIPELINE_EM_ABERTO: Number(row.FATURAMENTO_TOTAL || 0),
+                    ORCAMENTOS_EM_ABERTO_PUROS: emAbertoSemAtendimento,
+                    ORCAMENTOS_PARCIAIS: parciais,
+                    ORCAMENTOS_FATURADOS: faturados,
+                    VALOR_FATURADO: Number(row.VALOR_FATURADOS || 0),
+                    TICKET_MEDIO_PIPELINE_ABERTO: Number(row.TICKET_MEDIO || 0),
+                  };
+                });
+              }
+
+              envelopeForModel = formatToolOutputForModel(modelData, maxAiRows);
+              if (isResumoOrcamento && Array.isArray(queryData) && queryData.length > 0) {
+                envelopeForModel.aviso =
+                  'Use exatamente os valores pré-calculados acima: ORCAMENTOS_EM_ABERTO_TOTAL_PIPELINE já soma em aberto puros + parciais; ORCAMENTOS_FATURADOS são os convertidos; ORCAMENTOS_EMITIDOS_TOTAL é o total do período. JAMAIS some faturados com parciais.';
+              } else if (
+                toolName === 'consultar_historico_cliente' &&
+                Array.isArray(queryData) &&
+                Number(queryData[0]?.TOTAL_CLIENTES_CORRESPONDENTES || 0) > 1
+              ) {
+                envelopeForModel.aviso =
+                  'ATENÇÃO: existem múltiplos clientes homônimos para o nome pesquisado (veja CLIENTES_HOMONIMOS com os saldos individuais). Informe explicitamente ao usuário quantos clientes com esse nome foram encontrados, destaque quem possui débitos/pendências em aberto (com código e nome completo) e mencione brevemente os demais homônimos encontrados para evitar confusão.';
+              } else if (
+                toolName === 'consultar_pedidos_orcamentos' &&
+                Array.isArray(queryData) &&
+                Number(args.limite) > 0 &&
+                queryData.length >= Number(args.limite)
+              ) {
+                envelopeForModel.truncado = true;
+                envelopeForModel.aviso = `ATENÇÃO: a consulta atingiu o teto técnico de ${queryData.length} registros retornados, portanto ${queryData.length} NÃO é o total real de pedidos do período (há mais registros no sistema). JAMAIS afirme que o período totalizou ${queryData.length} pedidos; para citar o total real de pedidos ou faturamento do período, acione consultar_resumo_vendas.`;
+              } else if (
+                toolName === 'executar_consulta_leitura_segura' &&
+                Array.isArray(queryData) &&
+                queryData.length >= 1
+              ) {
+                const colStats = computeExactColumnTotals(queryData, String(args.sql || ''));
+                if (colStats.hitFirstLimit && colStats.firstLimit) {
+                  envelopeForModel.aviso = `Recorte Top ${colStats.firstLimit} (limite FIRST ${colStats.firstLimit} atingido): NÃO some estas ${queryData.length} linhas como se fossem o total geral da empresa nem afirme que existem apenas ${queryData.length} registros no total; se precisar do total geral, execute consulta âncora consolidada separada.`;
+                } else if (colStats.totals) {
+                  envelopeForModel.totaisExatosDasLinhasRetornadas = colStats.totals;
+                  envelopeForModel.aviso =
+                    'Ao citar totais consolidados, taxas ou percentuais (%) no texto, USE EXATAMENTE os valores pré-calculados em "totaisExatosDasLinhasRetornadas" — NUNCA calcule somas ou divisões mentalmente.';
+                }
+              }
+            }
+
+            const visualHint = describeRichBlocksForModel(acceptedToolBlocks);
+            if (visualHint) {
+              envelopeForModel.visualizacaoNaTela = visualHint;
             }
 
             toolResultsParts.push({
@@ -1949,7 +3269,11 @@ export async function askCopilotStream(
           parts: toolResultsParts,
         });
 
-        emit({ type: 'status', step: 'generating', label: 'Organizando a resposta...' });
+        emit({
+          type: 'status',
+          step: 'generating',
+          label: collectedBlocks.length > 0 ? 'Resumindo análise...' : 'Organizando a resposta...',
+        });
       }
 
       // Recuperação caso o texto final venha vazio após as ferramentas
@@ -1991,9 +3315,17 @@ export async function askCopilotStream(
         }
       }
 
-      // Limita no máximo 3 blocos ricos por resposta para manter o chat limpo (Apple HIG / anti-poluição)
-      const finalBlocks = collectedBlocks.slice(0, 3);
-      if (finalBlocks.length > 0) {
+      // No modo Avançada: 1 card principal limpo (com % por item sobre o total real) + rodapé de critérios fundido
+      const criteriaBlock =
+        effectiveMode === 'avancada'
+          ? buildAnalyticalCriteriaFooter(analyticalAudit, company)
+          : null;
+      const primaryBlocks =
+        effectiveMode === 'avancada'
+          ? enrichAdvancedBlocks(collectedBlocks.slice(0, 1), toolOutputs)
+          : collectedBlocks.slice(0, maxContentBlocks);
+      const finalBlocks = criteriaBlock ? [...primaryBlocks, criteriaBlock] : primaryBlocks;
+      if (finalBlocks.length > 0 && (criteriaBlock || finalBlocks.length !== lastEmittedBlocksCount)) {
         emit({ type: 'blocks', blocks: finalBlocks, tableData });
       }
 
@@ -2002,7 +3334,8 @@ export async function askCopilotStream(
         toolOutputs,
         company,
         userRole,
-        perms
+        perms,
+        effectiveMode
       );
       emit({ type: 'suggestions', suggestedQuestions });
       emit({ type: 'done', toolsUsed, mode: effectiveMode });
@@ -2010,7 +3343,7 @@ export async function askCopilotStream(
       const finalResult: CopilotResponse = {
         role: 'assistant',
         mode: effectiveMode,
-        content: finalText.trim() || 'Dados consultados com sucesso no sistema.',
+        content: sanitizeBusinessProse(finalText.trim()) || 'Dados consultados com sucesso no sistema.',
         tableData,
         blocks: finalBlocks.length > 0 ? finalBlocks : undefined,
         suggestedQuestions,
@@ -2028,6 +3361,10 @@ export async function askCopilotStream(
       // Se já começou a transmitir texto ao cliente, não troca de modelo no meio da frase
       if (emittedAnyDelta) {
         throw err;
+      }
+
+      if (emittedEarlyBlocks) {
+        emit({ type: 'blocks', blocks: [] });
       }
 
       const isRateLimit =

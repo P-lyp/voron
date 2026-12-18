@@ -4,6 +4,7 @@ import { Search, X, Package, AlertCircle, RefreshCw, PackageSearch } from 'lucid
 import { fetchItems } from '../services/api.js';
 import { ItemProdutoDTO, ItensConfig } from '@ai-db/shared';
 import { formatCurrency, formatSaldo } from '../utils/formatters.js';
+import { isDemoMode } from '../demo/demoMode.js';
 
 interface ItemsScreenProps {
   companyId?: string;
@@ -12,6 +13,7 @@ interface ItemsScreenProps {
 type FiltroEstoque = 'todos' | 'com_estoque' | 'sem_estoque';
 
 export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-piloto-001' }) => {
+  const allowEmptyCatalog = isDemoMode();
   const [busca, setBusca] = useState('');
   const [debouncedBusca, setDebouncedBusca] = useState('');
   const [filtro, setFiltro] = useState<FiltroEstoque>('todos');
@@ -40,7 +42,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
     async (isManualRefresh: boolean = false) => {
       fetchAbortRef.current?.abort();
 
-      if (!debouncedBusca) {
+      if (!debouncedBusca && !allowEmptyCatalog) {
         setItems([]);
         setIsLoading(false);
         setIsRefreshing(false);
@@ -76,12 +78,12 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
         }
       }
     },
-    [companyId, debouncedBusca, filtro]
+    [companyId, debouncedBusca, filtro, allowEmptyCatalog]
   );
 
-  // Consulta somente quando houver termo de busca
+  // Consulta quando houver termo de busca (ou imediatamente no catálogo de demonstração)
   useEffect(() => {
-    if (debouncedBusca) {
+    if (debouncedBusca || allowEmptyCatalog) {
       carregarItens(false);
     } else {
       fetchAbortRef.current?.abort();
@@ -91,7 +93,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, [debouncedBusca, filtro, carregarItens]);
+  }, [debouncedBusca, filtro, carregarItens, allowEmptyCatalog]);
 
   const handleClearSearch = () => {
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
@@ -99,7 +101,9 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
     }
     setBusca('');
     setDebouncedBusca('');
-    setItems([]);
+    if (!allowEmptyCatalog) {
+      setItems([]);
+    }
     searchInputRef.current?.focus();
   };
 
@@ -196,17 +200,21 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
         )}
       </div>
 
-      {/* 3. Indicador de Contagem e Estado (Somente quando houver pesquisa) */}
-      {debouncedBusca && (
+      {/* 3. Indicador de Contagem e Estado */}
+      {(debouncedBusca || allowEmptyCatalog) && (
         <div className="flex items-center justify-between px-1 pb-2 text-[11px] text-stone-500 font-medium">
           <span>
             {isLoading
               ? 'Consultando dados no Firebird...'
               : `${items.length} ${items.length === 1 ? 'item encontrado' : 'itens encontrados'}`}
           </span>
-          <span className="truncate max-w-[150px] text-emerald-900 font-semibold">
-            "{debouncedBusca}"
-          </span>
+          {debouncedBusca ? (
+            <span className="truncate max-w-[150px] text-emerald-900 font-semibold">
+              "{debouncedBusca}"
+            </span>
+          ) : (
+            <span className="text-stone-400">Catálogo ativo</span>
+          )}
         </div>
       )}
 
@@ -226,7 +234,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
               Tentar Novamente
             </button>
           </div>
-        ) : !debouncedBusca ? (
+        ) : !debouncedBusca && !allowEmptyCatalog ? (
           // Estado de Espera: Evita sobrecarga no servidor e aguarda digitação do usuário
           <div className="flex flex-col items-center justify-center py-12 px-5 text-center space-y-4 bg-white/70 rounded-3xl border border-emerald-950/5">
             <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-800 flex items-center justify-center">

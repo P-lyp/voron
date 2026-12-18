@@ -22,6 +22,10 @@ import {
   ErpTipoDocumentoDTO,
 } from '@ai-db/shared';
 import { supabase } from './supabase.js';
+import { isDemoContext } from '../demo/demoMode.js';
+
+const loadDemoDataset = () => import('../demo/demoDataset.js');
+const loadDemoCopilot = () => import('../demo/demoCopilot.js');
 
 const rawApiUrl = (import.meta as any).env?.VITE_API_URL;
 const API_BASE = rawApiUrl ? `${rawApiUrl.replace(/\/+$/, '')}/api` : '/api';
@@ -88,6 +92,11 @@ export async function fetchDashboardOverview(
   dataFim?: string,
   signal?: AbortSignal
 ): Promise<DashboardOverviewDTO> {
+  if (isDemoContext(companyId)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoDashboardOverview(period, dataInicio, dataFim);
+  }
+
   const params = new URLSearchParams({
     companyId,
     period,
@@ -116,6 +125,19 @@ export async function fetchDashboardDetails(
   statusPedido?: string,
   codForma?: string
 ): Promise<DashboardDetailsResponseDTO> {
+  if (isDemoContext(companyId)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoDashboardDetails(
+      tipo,
+      period,
+      dataInicio,
+      dataFim,
+      busca,
+      statusPedido,
+      codForma
+    );
+  }
+
   const params = new URLSearchParams({
     companyId,
     tipo,
@@ -144,6 +166,11 @@ export async function fetchItems(
   limite: number = 40,
   signal?: AbortSignal
 ): Promise<{ success: boolean; count: number; items: ItemProdutoDTO[]; config?: ItensConfig }> {
+  if (isDemoContext(companyId)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoItems(busca, filtroEstoque, limite);
+  }
+
   const params = new URLSearchParams({
     companyId,
     busca,
@@ -188,6 +215,12 @@ export async function streamChatMessage(
   signal?: AbortSignal,
   mode: CopilotMode = 'direta'
 ): Promise<void> {
+  if (isDemoContext(companyId)) {
+    const demoCopilot = await loadDemoCopilot();
+    await demoCopilot.streamDemoChatMessage(message, onEvent, signal, mode);
+    return;
+  }
+
   const res = await authFetch(`${API_BASE}/chat/stream`, {
     method: 'POST',
     headers: {
@@ -258,6 +291,9 @@ export async function streamChatMessage(
 }
 
 export async function fetchServerStatus(companyId: string = 'empresa-piloto-001') {
+  if (isDemoContext(companyId)) {
+    return { serverLocalOnline: true, latencyMs: 28, demo: true };
+  }
   const res = await authFetch(`${API_BASE}/status?companyId=${encodeURIComponent(companyId)}`);
   return res.json();
 }
@@ -542,6 +578,10 @@ export async function fetchPublicCompanyInfo(slug: string): Promise<{
   whatsappContato?: string;
 }> {
   const cleanSlug = (slug || '').trim().replace(/\/+$/, '') || 'empresa-piloto-001';
+  if (isDemoContext(cleanSlug)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoPublicCompanyInfo();
+  }
   let res: Response;
   try {
     res = await fetch(`${API_BASE}/public/customers/company/${encodeURIComponent(cleanSlug)}/info`);
@@ -570,6 +610,10 @@ export async function submitPublicCustomerRegistration(
   existingClient?: any;
   whatsappContato?: string;
 }> {
+  if (isDemoContext(slug)) {
+    const demo = await loadDemoDataset();
+    return demo.submitDemoPublicCustomerRegistration(payload);
+  }
   const res = await fetch(`${API_BASE}/public/customers/register/${encodeURIComponent(slug)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -593,6 +637,10 @@ export async function searchErpCustomers(
   limite: number = 30,
   signal?: AbortSignal
 ): Promise<{ success: boolean; data: CustomerErpDTO[] }> {
+  if (isDemoContext(companySlug)) {
+    const demo = await loadDemoDataset();
+    return demo.searchDemoCustomers(busca, limite);
+  }
   const params = new URLSearchParams({
     companySlug,
     busca,
@@ -626,6 +674,10 @@ export async function fetchCustomerRegistrations(
   companySlug: string = 'empresa-piloto-001',
   status?: string
 ): Promise<CustomerRegistrationRecord[]> {
+  if (isDemoContext(companySlug)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoCustomerRegistrations(status);
+  }
   const params = new URLSearchParams({ companySlug });
   if (status) params.append('status', status);
   const res = await authFetch(`${API_BASE}/customers/registrations?${params.toString()}`);
@@ -640,6 +692,10 @@ export async function approveCustomerRegistration(
   registrationId: string,
   userId?: string
 ): Promise<{ success: boolean; codcfo?: string; message: string }> {
+  if (isDemoContext()) {
+    const demo = await loadDemoDataset();
+    return demo.approveDemoCustomerRegistration(registrationId);
+  }
   const res = await authFetch(`${API_BASE}/customers/registrations/${encodeURIComponent(registrationId)}/approve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -656,6 +712,10 @@ export async function rejectCustomerRegistration(
   registrationId: string,
   reason?: string
 ): Promise<{ success: boolean }> {
+  if (isDemoContext()) {
+    const demo = await loadDemoDataset();
+    return demo.rejectDemoCustomerRegistration(registrationId);
+  }
   const res = await authFetch(`${API_BASE}/customers/registrations/${encodeURIComponent(registrationId)}/reject`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -720,6 +780,12 @@ export async function unregisterPushSubscription(endpoint: string): Promise<bool
 export async function fetchNotifications(
   companyIdOrFilter?: string | (NotificationFilterDTO & { companyId?: string })
 ): Promise<AppNotificationDTO[]> {
+  const targetCompany =
+    typeof companyIdOrFilter === 'string' ? companyIdOrFilter : companyIdOrFilter?.companyId;
+  if (isDemoContext(targetCompany)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoNotifications();
+  }
   const query = new URLSearchParams();
 
   if (typeof companyIdOrFilter === 'string') {
@@ -746,6 +812,10 @@ export async function fetchNotifications(
 }
 
 export async function fetchUnreadNotificationCount(companyId?: string): Promise<number> {
+  if (isDemoContext(companyId)) {
+    const demo = await loadDemoDataset();
+    return demo.getDemoUnreadNotificationCount();
+  }
   const params = companyId && companyId !== 'null' ? `?companyId=${encodeURIComponent(companyId)}` : '';
   const res = await authFetch(`${API_BASE}/notifications/unread-count${params}`);
   if (!res.ok) return 0;
@@ -754,6 +824,10 @@ export async function fetchUnreadNotificationCount(companyId?: string): Promise<
 }
 
 export async function markNotificationAsRead(id: string): Promise<boolean> {
+  if (isDemoContext()) {
+    const demo = await loadDemoDataset();
+    return demo.markDemoNotificationAsRead(id);
+  }
   const res = await authFetch(`${API_BASE}/notifications/${id}/read`, {
     method: 'PATCH',
   });
@@ -761,6 +835,10 @@ export async function markNotificationAsRead(id: string): Promise<boolean> {
 }
 
 export async function markAllNotificationsAsRead(): Promise<boolean> {
+  if (isDemoContext()) {
+    const demo = await loadDemoDataset();
+    return demo.markAllDemoNotificationsAsRead();
+  }
   const res = await authFetch(`${API_BASE}/notifications/read-all`, {
     method: 'POST',
   });
@@ -771,6 +849,10 @@ export async function triggerTestNotification(
   tipo?: string,
   companyId?: string
 ): Promise<{ success: boolean; message: string }> {
+  if (isDemoContext(companyId)) {
+    const demo = await loadDemoDataset();
+    return demo.triggerDemoTestNotification();
+  }
   const res = await authFetch(`${API_BASE}/notifications/test`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

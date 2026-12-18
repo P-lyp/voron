@@ -1,12 +1,25 @@
 import React, { useState } from 'react';
 import { ChatContentBlock } from '@ai-db/shared';
 import { formatCurrency, formatDate, formatSaldo, toSentenceCase } from '../../utils/formatters.js';
-import { Check, Copy, MessageCircle, Share2 } from 'lucide-react';
+import { formatDocNumber, formatTableCellValue } from '../../utils/chatBlocks.js';
+import { Check, ChevronDown, Copy, MessageCircle, Share2, ShieldCheck } from 'lucide-react';
+import { triggerHaptic } from '../../utils/haptics.js';
+
+const CODE_COL_KEY_REGEX = /^(?:CODPRD|CODCFO|CODIGOREDUZIDO|CODVEN|CODVEN1|NUMEROMOV|NUMERODOCUMENTO|DOC|CODIGO|IDMOV|IDLAN)$/i;
+const CODE_COL_LABEL_REGEX = /^(?:c[oó]d\.?|c[oó]digo|doc|documento)$/i;
 
 interface ChatRichBlocksProps {
   blocks: ChatContentBlock[];
   isPrivacyMode: boolean;
+  hasLeadContent?: boolean;
 }
+
+const BADGE_TONE_CLASSES: Record<'emerald' | 'amber' | 'rose' | 'neutral', string> = {
+  emerald: 'bg-emerald-50 text-emerald-800',
+  amber: 'bg-amber-50 text-amber-900',
+  rose: 'bg-rose-50 text-rose-800',
+  neutral: 'bg-stone-100 text-stone-600',
+};
 
 const RegistrationLinkCard: React.FC<{
   companySlug: string;
@@ -19,14 +32,8 @@ const RegistrationLinkCard: React.FC<{
   const registrationUrl = `${origin}/cadastro/${companySlug}`;
   const whatsappMessage = `Olá! Para agilizarmos seu atendimento na *${companyName}*, acesse o link seguro abaixo para preencher seu cadastro:\n\n${registrationUrl}\n\nLeva menos de 1 minuto.`;
 
-  const triggerHaptic = () => {
-    if (typeof window !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate?.(8);
-    }
-  };
-
   const handleCopy = async () => {
-    triggerHaptic();
+    triggerHaptic(8);
     try {
       await navigator.clipboard.writeText(registrationUrl);
       setCopied(true);
@@ -37,12 +44,12 @@ const RegistrationLinkCard: React.FC<{
   };
 
   const handleWhatsApp = () => {
-    triggerHaptic();
+    triggerHaptic(8);
     window.open(`https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`, '_blank');
   };
 
   return (
-    <div className="bg-white rounded-2xl p-4 space-y-3">
+    <div className="bg-white rounded-2xl p-4 space-y-3 animate-block-enter">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h4 className="text-[13px] font-bold text-[#0f291e] leading-snug">
@@ -90,11 +97,70 @@ const RegistrationLinkCard: React.FC<{
   );
 };
 
-export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ blocks, isPrivacyMode }) => {
+const CriteriaFooterCard: React.FC<{
+  title?: string;
+  items: Array<{ label: string; value: string }>;
+  meta?: { queriesCount: number; totalTimeMs: number; truncated?: boolean };
+}> = ({ title = 'Critérios do cálculo', items, meta }) => {
+  const [expanded, setExpanded] = useState(false);
+
+  const metaSummary = meta
+    ? `${meta.queriesCount} ${meta.queriesCount === 1 ? 'consulta' : 'consultas'} · ${meta.totalTimeMs} ms`
+    : null;
+
+  return (
+    <div className="rounded-2xl bg-stone-100/80 overflow-hidden animate-block-enter">
+      <button
+        type="button"
+        onClick={() => {
+          triggerHaptic(6);
+          setExpanded((prev) => !prev);
+        }}
+        aria-expanded={expanded}
+        className="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-stone-200/55 active:scale-[0.99] transition-[transform,background-color] cursor-pointer"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldCheck className="w-4 h-4 text-[#0f3928] shrink-0" />
+          <span className="text-[12px] font-semibold text-[#0f291e] leading-snug">{title}</span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {metaSummary && (
+            <span className="text-[11px] font-medium text-stone-500 tabular-nums">
+              {metaSummary}
+            </span>
+          )}
+          <ChevronDown
+            className={`w-4 h-4 text-stone-500 transition-transform duration-200 ${
+              expanded ? 'rotate-180' : ''
+            }`}
+          />
+        </div>
+      </button>
+
+      {expanded && (
+        <div className="px-3.5 pb-3.5 pt-1 space-y-2.5">
+          {items.map((item, idx) => (
+            <div key={idx} className="space-y-0.5">
+              <span className="block text-[11px] font-semibold text-stone-500">{item.label}</span>
+              <p className="text-[12px] text-[#14261c] leading-relaxed break-words">{item.value}</p>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({
+  blocks,
+  isPrivacyMode,
+  hasLeadContent = true,
+}) => {
   if (!blocks || blocks.length === 0) return null;
 
   return (
-    <div className="mt-3 space-y-2.5">
+    <div className={`${hasLeadContent ? 'mt-3' : 'mt-1'} space-y-2.5`}>
       {blocks.map((block, index) => {
         if (block.type === 'kpi_summary') {
           const primaryText =
@@ -103,7 +169,7 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ block
               : block.primaryValue.toLocaleString('pt-BR');
 
           return (
-            <div key={index} className="bg-emerald-50/75 rounded-2xl p-4 space-y-3">
+            <div key={index} className="bg-emerald-50/75 rounded-2xl p-4 space-y-3 animate-block-enter">
               <div>
                 <p className="text-[12px] font-semibold text-emerald-900/80">{block.title}</p>
                 <p className="text-[24px] font-extrabold text-[#0f291e] tracking-tight tabular-nums leading-tight mt-1">
@@ -143,7 +209,7 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ block
           const maxVal = Math.max(...block.items.map((i) => Math.abs(i.value)), 1);
 
           return (
-            <div key={index} className="bg-white rounded-2xl p-4 space-y-3">
+            <div key={index} className="bg-white rounded-2xl p-4 space-y-3 animate-block-enter">
               <div>
                 <h4 className="text-[13px] font-bold text-[#0f291e] leading-snug">{block.title}</h4>
                 {block.subtitle && (
@@ -195,7 +261,7 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ block
           const showFiscal = Boolean(block.itensConfig?.exibirSaldoFiscal);
 
           return (
-            <div key={index} className="bg-white rounded-2xl overflow-hidden">
+            <div key={index} className="bg-white rounded-2xl overflow-hidden animate-block-enter">
               {block.title && (
                 <div className="px-4 pt-3.5 pb-2">
                   <h4 className="text-[13px] font-bold text-[#0f291e]">{block.title}</h4>
@@ -266,7 +332,7 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ block
 
         if (block.type === 'customer_list') {
           return (
-            <div key={index} className="bg-white rounded-2xl overflow-hidden">
+            <div key={index} className="bg-white rounded-2xl overflow-hidden animate-block-enter">
               {block.title && (
                 <div className="px-4 pt-3.5 pb-2">
                   <h4 className="text-[13px] font-bold text-[#0f291e]">{block.title}</h4>
@@ -325,62 +391,301 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ block
           );
         }
 
-        if (block.type === 'table') {
+        if (block.type === 'record_list') {
+          const countLabel =
+            block.totalCount && block.totalCount > block.items.length
+              ? `${block.items.length} de ${block.totalCount}`
+              : block.items.length > 1
+                ? `${block.items.length} itens`
+                : null;
+
           return (
-            <div key={index} className="bg-white rounded-2xl overflow-hidden">
-              {block.title && (
-                <div className="px-4 pt-3.5 pb-2">
-                  <h4 className="text-[13px] font-bold text-[#0f291e]">{block.title}</h4>
+            <div key={index} className="bg-white rounded-2xl overflow-hidden animate-block-enter">
+              <div className="px-4 pt-3.5 pb-2.5 flex items-baseline justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="text-[13px] font-bold text-[#0f291e] leading-snug">
+                    {block.title}
+                  </h4>
+                  {block.subtitle && (
+                    <p className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                      {block.subtitle}
+                    </p>
+                  )}
+                </div>
+                {countLabel && (
+                  <span className="text-[11px] font-medium text-stone-400 tabular-nums shrink-0">
+                    {countLabel}
+                  </span>
+                )}
+              </div>
+
+              <div className="divide-y divide-stone-100">
+                {block.items.map((item, rIdx) => {
+                  const shortDoc = item.docCode ? formatDocNumber(item.docCode) : '';
+                  const formattedDate = item.date ? formatDate(item.date) : '';
+                  const formattedValue =
+                    item.valueFormat === 'number'
+                      ? item.value.toLocaleString('pt-BR')
+                      : formatCurrency(item.value, isPrivacyMode);
+                  const displayValue =
+                    !isPrivacyMode && item.valueTone === 'negative'
+                      ? `−${formattedValue}`
+                      : !isPrivacyMode && item.valueTone === 'positive'
+                        ? `+${formattedValue}`
+                        : formattedValue;
+                  const valueColorClass =
+                    item.valueTone === 'negative'
+                      ? 'text-rose-700'
+                      : item.valueTone === 'positive'
+                        ? 'text-[#0f3928]'
+                        : 'text-[#0f291e]';
+
+                  const metaItems: Array<{ key: string; content: React.ReactNode }> = [];
+                  if (shortDoc) {
+                    metaItems.push({
+                      key: 'doc',
+                      content: <span className="font-medium text-stone-500">#{shortDoc}</span>,
+                    });
+                  }
+                  if (formattedDate) {
+                    metaItems.push({
+                      key: 'date',
+                      content: (
+                        <span>
+                          {item.dateLabel ? `${item.dateLabel} ` : ''}
+                          {formattedDate}
+                        </span>
+                      ),
+                    });
+                  }
+                  if (item.secondary) {
+                    metaItems.push({
+                      key: 'sec',
+                      content: <span className="break-words">{item.secondary}</span>,
+                    });
+                  }
+
+                  return (
+                    <div
+                      key={item.id ?? `${rIdx}-${shortDoc || item.primary}`}
+                      className="px-4 py-3 flex items-start justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                        {block.ranked && (
+                          <span
+                            className={`w-4 pt-[2px] text-[12px] font-bold tabular-nums shrink-0 ${
+                              rIdx === 0 ? 'text-[#0f3928]' : 'text-stone-400'
+                            }`}
+                          >
+                            {rIdx + 1}
+                          </span>
+                        )}
+
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <p className="text-[13px] font-semibold text-[#14261c] leading-snug break-words">
+                            {item.primary}
+                          </p>
+
+                          {(metaItems.length > 0 || item.badge) && (
+                            <div className="flex items-center gap-x-1.5 gap-y-1 flex-wrap text-[11px] text-stone-500 tabular-nums leading-snug">
+                              {metaItems.map((meta, mIdx) => (
+                                <React.Fragment key={meta.key}>
+                                  {mIdx > 0 && <span className="text-stone-300">·</span>}
+                                  {meta.content}
+                                </React.Fragment>
+                              ))}
+
+                              {item.badge && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none ${
+                                    BADGE_TONE_CLASSES[item.badge.tone]
+                                  }`}
+                                >
+                                  {item.badge.label}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0 pt-[1px] space-y-0.5">
+                        <span
+                          className={`block text-[13.5px] font-bold tabular-nums whitespace-nowrap leading-snug ${valueColorClass}`}
+                        >
+                          {displayValue}
+                        </span>
+                        {typeof item.sharePercent === 'number' &&
+                          Number.isFinite(item.sharePercent) &&
+                          item.sharePercent > 0 && (
+                            <span className="block text-[11px] font-medium text-stone-500 tabular-nums whitespace-nowrap leading-snug">
+                              {item.sharePercent.toLocaleString('pt-BR', {
+                                minimumFractionDigits: 1,
+                                maximumFractionDigits: 1,
+                              })}
+                              %
+                            </span>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {block.footer && (
+                <div className="px-4 py-2.5 bg-stone-50/85 border-t border-stone-100 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-stone-500">
+                    {block.footer.label}
+                  </span>
+                  <span className="text-[13px] font-extrabold text-[#0f291e] tabular-nums whitespace-nowrap">
+                    {block.footer.isCurrency !== false
+                      ? formatCurrency(block.footer.value, isPrivacyMode)
+                      : block.footer.value.toLocaleString('pt-BR')}
+                  </span>
                 </div>
               )}
-              <div className="overflow-x-auto no-scrollbar">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-stone-50 text-[11px] font-semibold text-stone-500">
-                      {block.columns.map((col) => (
-                        <th
-                          key={col.key}
-                          className={`px-3.5 py-2 whitespace-nowrap ${
-                            col.format === 'currency' || col.format === 'number' ? 'text-right' : ''
+            </div>
+          );
+        }
+
+        if (block.type === 'table') {
+          const codeCol =
+            block.columns.length >= 2
+              ? block.columns.find(
+                  (col) => CODE_COL_KEY_REGEX.test(col.key) || CODE_COL_LABEL_REGEX.test(col.label.trim())
+                )
+              : undefined;
+
+          const primaryCol =
+            block.columns.find(
+              (col) => col !== codeCol && (col.format === 'text' || !col.format)
+            ) ||
+            block.columns.find((col) => col !== codeCol && col.format === 'date');
+
+          const metricCols = block.columns.filter((col) => col !== primaryCol && col !== codeCol);
+          const countLabel =
+            block.rows.length > 1 ? `${block.rows.length} itens` : block.rows.length === 1 ? '1 item' : null;
+
+          return (
+            <div key={index} className="bg-white rounded-2xl overflow-hidden animate-block-enter">
+              {(block.title || countLabel) && (
+                <div className="px-4 pt-3.5 pb-2.5 flex items-baseline justify-between gap-2">
+                  <h4 className="text-[13px] font-bold text-[#0f291e] leading-snug">
+                    {block.title || 'Resultado da análise'}
+                  </h4>
+                  {countLabel && (
+                    <span className="text-[11px] font-medium text-stone-400 tabular-nums shrink-0">
+                      {countLabel}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="divide-y divide-stone-100">
+                {block.rows.map((row, rIdx) => {
+                  const rawTitle = primaryCol ? row[primaryCol.key] : undefined;
+                  const titleText =
+                    primaryCol && rawTitle !== null && rawTitle !== undefined && rawTitle !== ''
+                      ? formatTableCellValue(primaryCol, rawTitle, isPrivacyMode)
+                      : null;
+                  const rawCode = codeCol ? row[codeCol.key] : undefined;
+                  const codeText =
+                    rawCode !== null && rawCode !== undefined && String(rawCode).trim() !== ''
+                      ? String(rawCode).trim()
+                      : null;
+
+                  // Caso compacto: 1 título + 1 métrica (renderização limpa em linha única)
+                  if (titleText && metricCols.length === 1) {
+                    const onlyMetric = metricCols[0];
+                    const formattedVal = formatTableCellValue(onlyMetric, row[onlyMetric.key], isPrivacyMode);
+                    const isNeg =
+                      (onlyMetric.format === 'percent' || onlyMetric.format === 'currency' || onlyMetric.format === 'number') &&
+                      Number(row[onlyMetric.key]) < 0;
+
+                    return (
+                      <div key={rIdx} className="px-4 py-3 flex items-start justify-between gap-3">
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <p className="text-[13px] font-semibold text-[#14261c] leading-snug break-words">
+                            {titleText}
+                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-stone-500 tabular-nums">
+                            {codeText && <span>Cód. {codeText}</span>}
+                            {codeText && <span className="text-stone-300">·</span>}
+                            <span>{onlyMetric.label}</span>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[13.5px] font-bold tabular-nums whitespace-nowrap shrink-0 pt-[1px] ${
+                            isNeg ? 'text-rose-700' : 'text-[#0f291e]'
                           }`}
                         >
-                          {col.label}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-100 text-[12px] text-[#14261c]">
-                    {block.rows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {block.columns.map((col) => {
-                          const raw = row[col.key];
-                          let formatted = raw === null || raw === undefined ? '—' : String(raw);
-                          if (col.format === 'currency') {
-                            formatted = formatCurrency(Number(raw || 0), isPrivacyMode);
-                          } else if (col.format === 'number') {
-                            formatted = Number(raw || 0).toLocaleString('pt-BR');
-                          } else if (col.format === 'date') {
-                            formatted = formatDate(String(raw || ''));
-                          }
-                          return (
-                            <td
-                              key={col.key}
-                              className={`px-3.5 py-2.5 leading-snug ${
-                                col.format === 'currency' || col.format === 'number'
-                                  ? 'text-right font-semibold tabular-nums whitespace-nowrap'
-                                  : col.format === 'date'
-                                  ? 'tabular-nums whitespace-nowrap text-stone-600'
-                                  : 'max-w-[170px] break-words'
-                              }`}
-                            >
-                              {formatted}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                          {formattedVal}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const gridCols = titleText || codeText ? metricCols : block.columns;
+
+                  return (
+                    <div key={rIdx} className="px-4 py-3.5 space-y-2.5">
+                      {(titleText || codeText) && (
+                        <div className="space-y-0.5">
+                          {titleText ? (
+                            <>
+                              <p className="text-[13px] font-semibold text-[#14261c] leading-snug break-words">
+                                {titleText}
+                              </p>
+                              {codeText && (
+                                <span className="block text-[11px] text-stone-500 tabular-nums">
+                                  Cód. {codeText}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-[13px] font-semibold text-[#14261c] tabular-nums leading-snug break-words">
+                              Cód. {codeText}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {gridCols.length > 0 && (
+                        <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+                          {gridCols.map((col) => {
+                            const rawVal = row[col.key];
+                            const formatted = formatTableCellValue(col, rawVal, isPrivacyMode);
+                            const isLongText =
+                              (col.format === 'text' || !col.format) && formatted.length > 26;
+                            const numVal = Number(rawVal);
+                            const isNegative =
+                              (col.format === 'percent' || col.format === 'currency' || col.format === 'number') &&
+                              Number.isFinite(numVal) &&
+                              numVal < 0;
+
+                            return (
+                              <div
+                                key={col.key}
+                                className={`min-w-0 ${isLongText ? 'col-span-2' : ''}`}
+                              >
+                                <span className="block text-[11px] text-stone-500 leading-tight">
+                                  {col.label}
+                                </span>
+                                <span
+                                  className={`block text-[13px] font-bold tabular-nums leading-snug mt-0.5 break-words ${
+                                    isNegative ? 'text-rose-700' : 'text-[#0f291e]'
+                                  }`}
+                                >
+                                  {formatted}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           );
@@ -393,6 +698,17 @@ export const ChatRichBlocks: React.FC<ChatRichBlocksProps> = React.memo(({ block
               companySlug={block.companySlug}
               companyName={block.companyName}
               modo={block.modo}
+            />
+          );
+        }
+
+        if (block.type === 'criteria_footer') {
+          return (
+            <CriteriaFooterCard
+              key={index}
+              title={block.title}
+              items={block.items}
+              meta={block.meta}
             />
           );
         }

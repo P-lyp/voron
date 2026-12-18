@@ -31,13 +31,19 @@ const COST_COLUMN_PATTERNS: RegExp[] = [
   /\bCUSTOUNITARIO\b/,
   /\bULTPRECOCOMPRA\b/,
   /\bCUSTOREPOSICAO[AB]?\b/,
+  /\bCUSTOAQUISICAO\b/,
   /\bCUSTOVARIAVEIS\b/,
+  /\bTOTALCUSTOVAR\b/,
   /\bCUSTOFIXO\b/,
+  /\bCUSTOFINANCEIRO\b/,
+  /\bCUSTOESTOCAGEM\b/,
   /\bMARGEMBRUTALUCRO\d*\b/,
-  /\bMARGEMLUCRO(?:FISC|FORNEC)?\b/,
+  /\bMARGEMLUCRO(?:FISC|FORNEC|\d+)?\b/,
   /\bMARGEMMINIMA\b/,
+  /\bTAXAMARCACAO\d*\b/,
+  /\bINDICECOMERC\d*\b/,
   /\bPONTOEQUILIBRIO\b/,
-  /\bPONTOEQ\b/,
+  /\bPONTOEQ\d*\b/,
   /\bPORCACRESCUSTO\b/,
   /\bULTPRECO\b/,
   /\bVALORULTCOMPRA\b/,
@@ -77,10 +83,14 @@ export function hasSelectWildcard(upperNoLiterals: string): boolean {
 export function extractSqlTableNames(sql: string): string[] {
   let cleaned = stripSqlLiterals(sql).toUpperCase();
 
-  // Neutraliza FROM interno de funções SQL padrão do Firebird
+  // Neutraliza FROM interno de funções SQL padrão do Firebird (EXTRACT, DATEDIFF, TRIM, SUBSTRING)
   cleaned = cleaned.replace(
     /\bEXTRACT\s*\(\s*(?:YEAR|MONTH|DAY|WEEKDAY|YEARDAY|HOUR|MINUTE|SECOND|MILLISECOND|WEEK)\s+FROM\b/g,
     'EXTRACT(PART IN_FUNC'
+  );
+  cleaned = cleaned.replace(
+    /\bDATEDIFF\s*\(\s*(?:YEAR|MONTH|WEEK|DAY|HOUR|MINUTE|SECOND|MILLISECOND)\s+FROM\b/g,
+    'DATEDIFF(PART IN_FUNC'
   );
   cleaned = cleaned.replace(
     /\b(TRIM|SUBSTRING)\s*\(([^()]*?)\bFROM\b/g,
@@ -423,18 +433,36 @@ export function buildSchemaContextForRole(
   perms?: RolePermissions,
   userRole?: UserRole | string
 ): SchemaContextResult {
-  const codsVenda = (company?.businessRules?.movimentos?.venda || ['2.2.03'])
-    .map((c) => `'${c}'`)
-    .join(', ');
-  const codsOrcamento = (company?.businessRules?.movimentos?.orcamento || ['2.2.01'])
-    .map((c) => `'${c}'`)
-    .join(', ');
+  const codsVendaArr = company?.businessRules?.movimentos?.venda?.length
+    ? company.businessRules.movimentos.venda
+    : ['2.2.03'];
+  const codsVenda = codsVendaArr.map((c) => `'${c}'`).join(', ');
+  const codsOrcamentoArr = company?.businessRules?.movimentos?.orcamento?.length
+    ? company.businessRules.movimentos.orcamento
+    : ['2.2.01'];
+  const codsOrcamento = codsOrcamentoArr.map((c) => `'${c}'`).join(', ');
+  const codsDevolVendaArr = company?.businessRules?.movimentos?.devolucaoVenda?.filter(Boolean) || [];
+  const codsDevolVendaSql =
+    codsDevolVendaArr.length > 0
+      ? `v.CODTMV IN (${codsDevolVendaArr.map((c) => `'${c}'`).join(', ')})`
+      : `SUBSTRING(v.CODTMV FROM 1 FOR 4) = '2.3.'`;
+  const codsCompraArr = company?.businessRules?.movimentos?.compra?.filter(Boolean) || [];
+  const codsCompraSql =
+    codsCompraArr.length > 0
+      ? `v.CODTMV IN (${codsCompraArr.map((c) => `'${c}'`).join(', ')})`
+      : `v.CODTMV IN ('1.2.01', '1.2.11')`;
+  const codsDevolCompraArr = company?.businessRules?.movimentos?.devolucaoCompra?.filter(Boolean) || [];
+  const codsDevolCompraSql =
+    codsDevolCompraArr.length > 0
+      ? `v.CODTMV IN (${codsDevolCompraArr.map((c) => `'${c}'`).join(', ')})`
+      : `SUBSTRING(v.CODTMV FROM 1 FOR 4) = '1.3.'`;
   const tiposDoc = (company?.businessRules?.financeiro?.tiposDocumento || ['DP', 'BO'])
     .map((c) => `'${c}'`)
     .join(', ');
   const ignorarPrevisoes = company?.businessRules?.financeiro?.ignorarPrevisoes !== false;
   const codCaixa = company?.businessRules?.financeiro?.codCaixa?.trim();
   const tabelaPreco = company?.businessRules?.itens?.tabelaPreco === 'PRECO2' ? 'PRECO2' : 'PRECO1';
+  const dataBasePreco = tabelaPreco === 'PRECO2' ? 'DATABASEPRECO2' : 'DATABASEPRECO1';
   const colunaSaldo =
     company?.businessRules?.itens?.exibirSaldoFisico === false ? 'SALDOFISICO2' : 'SALDOFISICO1';
 
@@ -481,19 +509,20 @@ export function buildSchemaContextForRole(
     'TVENDEDOR',
     'FTIPOCFO',
     'FREGIAOENTREGA',
+    'FCONCEITOS',
   ];
 
   if (allowCostColumns) {
-    allowedTables.push('TPRODCFO', 'TPRODCUSTOHIST');
+    allowedTables.push('TPRODCFO', 'TPRODCUSTOHIST', 'TPLANILHAPRECO');
   }
 
   const sections: string[] = [];
 
   const comprasRule = allowPurchaseMovements
-    ? `  * TAXONOMIA CODTMV: 1.1.xx=Pedidos/Solicitações de compra, 1.2.xx=Compras/Entradas, 1.3.xx=Devoluções de compra, 2.1.xx=Orçamentos/Pré-vendas, 2.2.xx=Vendas/Saídas/NFs, 2.3.xx=Devoluções de venda, 4.xx.xx=Ajustes/Transferências de estoque.
-  * COMPRAS/DEVOLUÇÕES/AJUSTES (quando solicitado): filtre em TMOV v.STATUS <> 'C' AND v.DATACANCELAMENTOMOV IS NULL usando o prefixo específico (ex.: v.CODTMV STARTING WITH '1.2.' para compras, '1.3.' devol. compra, '2.3.' devol. venda, '4.' ajustes).`
-    : `  * TAXONOMIA CODTMV (clientes): 2.1.xx=Orçamentos/Pré-vendas, 2.2.xx=Vendas/Saídas/NFs, 2.3.xx=Devoluções de venda.
-  * RESTRIÇÃO DO CARGO: consulte apenas vendas (${codsVenda}), orçamentos (${codsOrcamento}) e devoluções de venda ('2.3.') em TMOV; movimentações de compras/entradas (1.x.xx) não estão autorizadas.`;
+    ? `  * TAXONOMIA CODTMV: 1.1.xx=Pedidos/Solicitações de compra, 1.2.xx=Compras/Entradas, 1.3.xx=Devoluções de compra ao fornecedor, 2.1.xx=Orçamentos/Pré-vendas, 2.2.xx=Vendas/Saídas/NFs, 2.3.xx=Devoluções de venda, 4.xx.xx=Ajustes/Transferências de estoque.
+  * COMPRAS REAIS DE MERCADORIA (evite somar 1.2.% genérico que inclui imobilizado 1.2.10 e remessa garantia/conserto 1.2.16/1.2.17): filtre ${codsCompraSql}; devoluções de compra ao fornecedor: ${codsDevolCompraSql} (aplique sinal -1 ao apurar compras líquidas!); devoluções de venda: ${codsDevolVendaSql} (aplique sinal -1 ao apurar vendas líquidas!).`
+    : `  * TAXONOMIA CODTMV (clientes): 2.1.xx=Orçamentos/Pré-vendas, 2.2.xx=Vendas/Saídas/NFs, 2.3.xx=Devoluções de venda (${codsDevolVendaSql}).
+  * RESTRIÇÃO DO CARGO: consulte apenas vendas (${codsVenda}), orçamentos (${codsOrcamento}) e devoluções de venda em TMOV; movimentações de compras/entradas (1.x.xx) não estão autorizadas.`;
 
   const itemCostCols = allowCostColumns
     ? `, CUSTOMEDIO, CUSTOUNITARIO (custo histórico registrado no momento da venda)`
@@ -502,8 +531,8 @@ export function buildSchemaContextForRole(
   sections.push(`
 1. VENDAS, ORÇAMENTOS, CONDIÇÕES DE PAGAMENTO E CONVERSÃO:
 - REGRA DE FILIAIS TGA: o sistema trabalha com 1 empresa única e separa unidades/lojas pelo campo CODFILIAL nas tabelas de processo (ex.: filial 1 = CODFILIAL = 1, filial 2 = CODFILIAL = 2).
-- TMOV (cabeçalho): IDMOV (PK), CODEMPRESA, CODFILIAL (código da filial: 1, 2...), CODLOC (FK TLOCALEST), CODTMV (código do tipo de movimento), NUMEROMOV, DATAEMISSAO (DATE), DATASAIDA (DATE — em devoluções 2.3.xx pode indicar entrada na loja), HORARIOEMISSAO (TIMESTAMP com hora/minuto real da venda — use para horários de pico), VALORBRUTO, VALORDESC, VALORDESCSERV, VALORDESCITENS, VALORFRETE, VALORDESP, VALORTROCA, VALORLIQUIDO, STATUS ('N'=Normal, 'F'=Faturado, 'P'=Parc. Quitado, 'Q'=Quitado, 'A'=A Faturar, 'R'=Refaturado [venda válida cujos títulos FLAN foram refaturados], 'C'=Cancelado), DATACANCELAMENTOMOV, STATUSPEDIDO ('D' ou vazio=Pendente, 'P'=Parcialmente Atendido, 'A'=Atendido), STATUS2 (Ordens de Serviço: 'A'=Em Aberto, 'S'=Em Serviço, 'E'=Encerrado), REGISTRADA (NULL=não config., 1=pendente registro, 2=registrada), NFEFINALIDADEEMISSAO (0/1=Normal, 2=Complementar, 3=Ajuste, 4=Devolução), CODCFO (FK FCFO), NOMECONSUMIDOR (nome real digitado quando cliente for C00000 CONSUMIDOR), CODVEN1 (FK TVENDEDOR.CODVEN), CODVEN2, PERCCOMISSAO, CODCPG (FK TCONDPGTO.CODCONDPGTO), CODCCUSTO (FK FCCUSTO.COD), CODDEPARTAMENTO (FK GDEPARTAMENTO), IDSESSAO (FK FSESSAOCAIXA), ID_PROP (FK FPROPRIEDADE), NUMPARCELAS.
-  * VENDAS VÁLIDAS: (v.STATUS IS NULL OR v.STATUS <> 'C') AND v.DATACANCELAMENTOMOV IS NULL AND v.CODTMV IN (${codsVenda}). JAMAIS use CODTMV STARTING WITH '2.2.' para somar faturamento (evita duplicar Pedido + NF-e + Permuta).
+- TMOV (cabeçalho): IDMOV (PK), CODEMPRESA, CODFILIAL (código da filial: 1, 2...), CODLOC (FK TLOCALEST), CODTMV (código do tipo de movimento), NUMEROMOV, DATAEMISSAO (DATE), DATASAIDA (DATE — em devoluções 2.3.xx pode indicar entrada na loja), HORARIOEMISSAO (TIMESTAMP com hora/minuto real da venda — use para horários de pico), VALORBRUTO, VALORDESC, VALORDESCSERV, VALORDESCITENS, VALORFRETE, VALORDESP, VALORTROCA, VALORLIQUIDO, STATUS ('N'=Normal, 'F'=Faturado, 'P'=Parc. Quitado, 'Q'=Quitado, 'A'=A Faturar, 'R'=Refaturado [venda válida cujos títulos FLAN foram refaturados], 'C'=Cancelado), DATACANCELAMENTOMOV, STATUSPEDIDO (EXCLUSIVO de orçamentos: 'D' ou vazio=Pendente, 'P'=Parcialmente Atendido, 'A'=Atendido — NUNCA filtre STATUSPEDIDO em vendas), STATUS2 (Ordens de Serviço — ex.: CODTMV '2.4.01'; NUNCA filtre CODTMV STARTING WITH '2.3', pois '2.3' é devolução de venda: 'A'=Em Aberto, 'S'=Em Serviço, 'E'=Encerrado), REGISTRADA (NULL=não config., 1=pendente registro, 2=registrada), NFEFINALIDADEEMISSAO (0/1=Normal, 2=Complementar, 3=Ajuste, 4=Devolução), CODCFO (FK FCFO), NOMECONSUMIDOR (nome real digitado quando cliente for C00000 CONSUMIDOR), CODVEN1 (FK TVENDEDOR.CODVEN), CODVEN2, PERCCOMISSAO, CODCPG (FK TCONDPGTO.CODCONDPGTO), CODCCUSTO (FK FCCUSTO.COD), CODDEPARTAMENTO (FK GDEPARTAMENTO), IDSESSAO (FK FSESSAOCAIXA), ID_PROP (FK FPROPRIEDADE), NUMPARCELAS.
+  * VENDAS VÁLIDAS: (v.STATUS IS NULL OR v.STATUS <> 'C') AND v.DATACANCELAMENTOMOV IS NULL AND v.CODTMV IN (${codsVenda}). JAMAIS use CODTMV STARTING WITH '2.2.' para somar faturamento (evita duplicar Pedido + NF-e + Permuta) e JAMAIS filtre v.STATUSPEDIDO em vendas (no TGA, vendas efetivas podem manter STATUSPEDIDO = 'D' mesmo quitadas).
   * DESCONTO TOTAL CABEÇALHO: (COALESCE(v.VALORDESC, 0) + COALESCE(v.VALORDESCSERV, 0)).
   * DEVOLUÇÕES (2.3.xx e 1.3.xx): são gravadas com valores/quantidades POSITIVOS no TGA! Sempre que combinar vendas + devoluções 2.3.xx (ou compras + devoluções 1.3.xx), MULTIPLIQUE por -1 via IIF(SUBSTRING(v.CODTMV FROM 1 FOR 4) IN ('2.3.','1.3.'), -1, 1) em QUANTIDADE, VALORTOTALITEM, VALORBRUTO, VALORLIQUIDO, descontos e rateios!
   * ORÇAMENTOS VÁLIDOS: (v.STATUS IS NULL OR v.STATUS <> 'C') AND v.DATACANCELAMENTOMOV IS NULL AND v.CODTMV IN (${codsOrcamento}).
@@ -521,7 +550,7 @@ ${comprasRule}
 - TMOVITENSREL (vínculo item a item entre movimentos): IDMOVORIGEM, NSEQORIGEM, IDMOVDESTINO, NSEQDESTINO, CODEMPRESA, QUANTIDADE, ITEMAGRUPADO, QUANTIDADEOK.`);
 
   const prodCostCols = allowCostColumns
-    ? `, CUSTOUNITARIO (custo padrão oficial TGA), CUSTOMEDIO, ULTPRECOCOMPRA, CUSTOREPOSICAOA, MARGEMBRUTALUCRO, PONTOEQ`
+    ? `, CUSTOUNITARIO (custo padrão oficial do Resumo de Lucro Bruto TGA = NF + rateio frete/impostos), CUSTOMEDIO, ULTPRECOCOMPRA (preço unitário da NF), CUSTOREPOSICAOA, MARGEMBRUTALUCRO, PONTOEQ (custo + custos variáveis)`
     : '';
   const saldoCostCols = allowCostColumns
     ? `, CUSTOUNITARIO, CUSTOMEDIO, ULTPRECOCOMPRA`
@@ -529,15 +558,16 @@ ${comprasRule}
   const costSectionExtra = allowCostColumns
     ? `
 - TPRODCFO (fornecedores por produto): CODPRD (FK TPRODUTO), CODCFO (FK FCFO), CODEMPRESA, ULTPRECO, DATAULTCOMPRA, VALORULTCOMPRA, QTD, CODNOFORNEC.
-- TPRODCUSTOHIST (histórico de alterações de custo): CODPRD (FK TPRODUTO), CODEMPRESA, CODFILIAL, CUSTO ('CUSTOMEDIO'|'CUSTOUNITARIO'|'ULTPRECOCOMPRA'), VALORANTERIOR, NOVOVALOR, DATAALTERACAO (TIMESTAMP), IDMOV.`
-    : `\n  * RESTRIÇÃO DO CARGO: colunas de custo (CUSTOUNITARIO, CUSTOMEDIO, ULTPRECOCOMPRA, PONTOEQ) e margem NÃO estão autorizadas.`;
+- TPRODCUSTOHIST (histórico de alterações de custo): CODPRD (FK TPRODUTO), CODEMPRESA, CODFILIAL, CUSTO ('CUSTOMEDIO'|'CUSTOUNITARIO'|'ULTPRECOCOMPRA'), VALORANTERIOR, NOVOVALOR, DATAALTERACAO (TIMESTAMP), IDMOV.
+- TPLANILHAPRECO (formação de preço de venda): CODPRD (FK TPRODUTO), CODEMPRESA, CODFILIAL, PRECOUNITARIO (preço da NF), IPI, FRETE, OUTRASDESPESAS, ICMS_ST, CUSTOAQUISICAO, TOTALCUSTOVAR (% custos variáveis), PONTOEQ1..5 (ponto de equilíbrio = custo base + custos variáveis), MARGEMLUCRO (% lucro s/ custo), TAXAMARCACAO (fator markup), PRECOVENDA1..5 (PRECOVENDA1 = PONTOEQ1 * TAXAMARCACAO).`
+    : `\n  * RESTRIÇÃO DO CARGO: colunas de custo (CUSTOUNITARIO, CUSTOMEDIO, ULTPRECOCOMPRA, PONTOEQ) e formação de preço NÃO estão autorizadas.`;
 
   sections.push(`
 2. PRODUTOS, CLASSIFICAÇÕES E ESTOQUE:
-- TPRODUTO (cadastro): CODPRD (PK), CODEMPRESA, CODIGOREDUZIDO, CODPRDPRINCIPAL (FK TPRODUTO — preenchido em produtos fracionados), QTDEMBALAGEM, NOMEFANTASIA (VARCHAR 80 — NOME PRINCIPAL DO PRODUTO, 100% preenchido), DESCRICAO (BLOB texto longo opcional — quase sempre nulo), CODBARRAS, NUMNOFABRIC, NUMNOFABRIC2, NUMNOFABRIC3 (referências do fabricante), NUMERONOCFO (ref. fornecedor), TIPO ('P'=Produto, 'S'=Serviço), UNIDADE, PRECO1, PRECO2, PRECO3, PRECO4, PRECO5, SALDOGERALFISICO (saldo físico consolidado), SALDOGERALFISICO2 (saldo fiscal consolidado), ESTOQUEMINIMO, ESTOQUEMAXIMO, DTULTIMAVENDA, DTULTIMACOMPRA, CODGRUPO (FK TGRUPO), CODFAB (FK TFAB), CODTIP (FK TTIPOPROD.CODTIPO), CODDEPARTAMENTO (FK GDEPARTAMENTO), NAOESTOCAVEL ('T'|'F'), NAOCOMISSIONADO ('T'|'F'), PERCENTCOMISSAO, INATIVO ('T'=inativo)${prodCostCols}.
-  * ATENÇÃO NOME: use SEMPRE p.NOMEFANTASIA (ex.: p.NOMEFANTASIA CONTAINING 'TERMO') e COALESCE(p.NOMEFANTASIA, CAST(p.DESCRICAO AS VARCHAR(120))) — JAMAIS filtre ou agrupe apenas por p.DESCRICAO (BLOB).
+- TPRODUTO (cadastro): CODPRD (PK), CODEMPRESA, CODIGOREDUZIDO, CODPRDPRINCIPAL (FK TPRODUTO — preenchido em produtos fracionados), QTDEMBALAGEM, NOMEFANTASIA (VARCHAR 80 — NOME PRINCIPAL DO PRODUTO, 100% preenchido), DESCRICAO (BLOB texto longo opcional — frequentemente contém ficha técnica/aplicações; NUNCA usar como nome principal), CODBARRAS, NUMNOFABRIC, NUMNOFABRIC2, NUMNOFABRIC3 (referências do fabricante), NUMERONOCFO (ref. fornecedor), TIPO ('P'=Produto, 'S'=Serviço), UNIDADE, PRECO1, PRECO2, PRECO3, PRECO4, PRECO5, DATABASEPRECO1, DATABASEPRECO2 (DATE — data real da última alteração do respectivo preço; NUNCA use DTULTIMOREAJUSTE, que fica sempre nulo), SALDOGERALFISICO (saldo físico consolidado), SALDOGERALFISICO2 (saldo fiscal consolidado), ESTOQUEMINIMO, ESTOQUEMAXIMO, DTULTIMAVENDA, DTULTIMACOMPRA, CODGRUPO (FK TGRUPO), CODFAB (FK TFAB), CODTIP (FK TTIPOPROD.CODTIPO), CODDEPARTAMENTO (FK GDEPARTAMENTO), NAOESTOCAVEL ('T'|'F'), NAOCOMISSIONADO ('T'|'F'), PERCENTCOMISSAO, INATIVO ('T'=inativo)${prodCostCols}.
+  * ATENÇÃO NOME: use SEMPRE p.NOMEFANTASIA (ex.: p.NOMEFANTASIA CONTAINING 'TERMO') e COALESCE(NULLIF(TRIM(p.NOMEFANTASIA), ''), CAST(SUBSTRING(p.DESCRICAO FROM 1 FOR 120) AS VARCHAR(120))) — JAMAIS filtre ou agrupe apenas por p.DESCRICAO (BLOB).
   * FILTRO OFICIAL DE ESTOQUE TGA: p.CODPRDPRINCIPAL IS NULL AND p.TIPO = 'P' AND COALESCE(p.INATIVO, 'F') <> 'T' (evita duplicar produtos fracionados e exclui serviços).
-  * Preço padrão desta empresa: ${tabelaPreco}.
+  * Preço de venda oficial desta empresa: ${tabelaPreco} (data de reajuste: ${dataBasePreco}).${tabelaPreco !== 'PRECO1' ? ` ATENÇÃO: use SEMPRE p.${tabelaPreco} como preço de venda desta empresa (use sempre p.${tabelaPreco} conforme tabela comercial principal configurada para esta empresa).` : ''}
 - TPRODSALDO (saldos por filial/local): CODPRD (FK TPRODUTO), CODEMPRESA, CODFILIAL, CODLOC (FK TLOCALEST), SALDOFISICO1 (físico principal), SALDOFISICO2 (fiscal), DATAMOVIMENTO, DTULTIMACOMPRA${saldoCostCols}.
   * Saldo principal desta empresa: ${colunaSaldo} (sempre agregue com SUM(s.${colunaSaldo}) por CODPRD; SALDOFISICO3..10 são customizáveis por cliente e não devem ser usados por padrão).
 - TGRUPO (grupos/categorias de produto): CODGRUPO (PK), CODEMPRESA, DESCRICAO, CODTIPOPROD (FK TTIPOPROD.CODTIPO), COMISSAO, INATIVO.
@@ -548,12 +578,14 @@ ${comprasRule}
 
   sections.push(`
 3. CLIENTES, CIDADES, PROPRIEDADES E VENDEDORES:
-- FCFO (clientes/fornecedores): CODCFO (PK), CODEMPRESA, NOME, NOMEFANTASIA, CGCCFO (CPF/CNPJ), TIPO ('C'=Cliente, 'F'=Fornecedor, 'A'=Ambos), PESSOAFISJUR ('F'|'J'), CIDADE, IDCIDADE (FK GCIDADE.IDCIDADE), BAIRRO, CODETD (sigla do estado / UF, ex.: 'MT', 'SP'), TELEFONE, TELEFONE2, LIMITECREDITO, DATACRIACAO, DATAULTVENDA, CODTIPOCFO (FK FTIPOCFO), CODREGIAO (FK FREGIAOENTREGA), CODVEN (FK TVENDEDOR), ATIVO ('T'=ativo).
+- FCFO (clientes/fornecedores): CODCFO (PK), CODEMPRESA, NOME, NOMEFANTASIA, CGCCFO (CPF/CNPJ), TIPO ('C'=Cliente, 'F'=Fornecedor, 'A'=Ambos), PESSOAFISJUR ('F'|'J'), CIDADE, IDCIDADE (FK GCIDADE.IDCIDADE), BAIRRO, CODETD (sigla do estado / UF, ex.: 'MT', 'SP'), TELEFONE, TELEFONE2, LIMITECREDITO, DATACRIACAO, DATAULTVENDA, CODTIPOCFO (FK FTIPOCFO), CODREGIAO (FK FREGIAOENTREGA), CODVEN (FK TVENDEDOR), CODCONCEITO (FK FCONCEITOS), ATIVO ('T'=ativo).
+  * NOME EXIBIÇÃO CLIENTE/FORNECEDOR: use SEMPRE COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME), pois NOMEFANTASIA frequentemente fica como string vazia '' (não NULL).
   * NÃO USE FCFO.VALOREMABERTO (fica zerado em produção; calcule títulos em aberto via FLAN).
 - GCIDADE (cidades oficiais): IDCIDADE (PK), CIDADE, CODETD (sigla UF), CEP, CODIGOIBGE.
 - FPROPRIEDADE (propriedades rurais vinculadas a clientes FCFO): ID_PROP (PK), CODEMPRESA, CODCFO (FK FCFO), NOME, LOCALIZACAO, REGIAO, CIDADE, IDCIDADE (FK GCIDADE), CODETD (UF), INSCRIESTADUAL, CADINCRA, MATRICULA, AREATOTAL, AREAPLANTIO, AREAPASTAGEM, AREARESERVA, CODVEN (FK TVENDEDOR), INATIVO ('F'=ativo).
 - FTIPOCFO (tipos/categorias de cliente): CODTIPOCFO (PK), CODEMPRESA, DESCRICAO, INATIVO.
 - FREGIAOENTREGA (regiões de entrega): CODREGIAO (PK), CODEMPRESA, DESCRICAO, INATIVO.
+- FCONCEITOS (conceito/bloqueio comercial de clientes): CODCONCEITO (PK), CODEMPRESA, DESCRICAO, BLOQVENDA ('T'=bloqueado para venda a prazo, 'F'=liberado).
 - TVENDEDOR (vendedores): CODVEN (PK), CODEMPRESA, NOME, CARGO, CODFILIAL, COMISSAO1, COMISSAO2, INATIVO ('T'=inativo).`);
 
   let requireReceberOnlyOnFlan = false;
@@ -609,8 +641,9 @@ ${ratRule}`);
       : '';
     sections.push(`
 5. CAIXA, EXTRATOS, BANDEIRAS E SESSÕES PDV:
-- FEXTRATO (lançamentos de caixa): IDEXTRATO (PK), CODEMPRESA, CODFILIAL, CODCAIXA (FK FCAIXA), CODFORMA (FK FFORMAPAG), CODBANDEIRA (FK FBANDEIRA), CODCFO (FK FCFO), CCUSTO (FK FCCUSTO.COD), CODDEPARTAMENTO, IDSESSAO (FK FSESSAOCAIXA), TIPO ('D'|'S'|'T'), DATA (DATE), DATACOMPENSACAO, DATAVENCIMENTO, DATADIGITACAO, DATACANCELAMENTO, VALOR (sinalado), ETAXACARTAO ('T'=taxa automática de cartão), COMPENSADO ('T'|'F'), ECHEQUE, PREDATADO, NUMEROCHEQUE, HISTORICO.
-  * FILTRO OFICIAL DE EXTRATO TGA: (c.INATIVO IS NULL OR c.INATIVO = 'F') AND e.DATACANCELAMENTO IS NULL. ATENÇÃO: NÃO filtre DATAESTORNO IS NULL (no TGA, DATAESTORNO é preenchido em transferências legítimas de liquidação de cartão entre caixas!).
+- FEXTRATO (lançamentos de caixa): IDEXTRATO (PK), CODEMPRESA, CODFILIAL, CODCAIXA (FK FCAIXA), CODFORMA (FK FFORMAPAG), CODBANDEIRA (FK FBANDEIRA), CODCFO (FK FCFO), CCUSTO (FK FCCUSTO.COD), CODDEPARTAMENTO, IDSESSAO (FK FSESSAOCAIXA), TIPO ('D'|'S'|'T'), DATA (DATE), DATACOMPENSACAO, DATAVENCIMENTO, DATADIGITACAO, DATACANCELAMENTO, VALOR (sinalado), ETAXACARTAO ('T'=taxa automática de cartão), COMPENSADO ('T'|'F'), IDEXTTRANSF (preenchido nos 2 lados de transferências internas entre contas), CODCAIXATRANSF (caixa destino da transferência), ECHEQUE, PREDATADO, NUMEROCHEQUE, HISTORICO.
+  * FILTRO OFICIAL DE EXTRATO TGA: (c.INATIVO IS NULL OR c.INATIVO = 'F') AND e.DATACANCELAMENTO IS NULL. ATENÇÃO: FEXTRATO NÃO possui coluna INATIVO (somente FCAIXA.INATIVO e FEXTRATO.DATACANCELAMENTO IS NULL), e NÃO filtre DATAESTORNO IS NULL (no TGA, DATAESTORNO é preenchido em transferências legítimas de liquidação de cartão/cheque entre caixas!).
+  * TRANSFERÊNCIAS INTERNAS ENTRE CONTAS (ZERO DUPLA CONTAGEM): transferências entre caixas/bancos (ex.: Caixa Cartão → Banco) geram pares simétricos ('S' negativo + 'D' positivo) ligados por IDEXTTRANSF. Ao apurar entradas e saídas reais do negócio (ex.: ponte Faturamento × Caixa), exclua transferências com (e.TIPO <> 'T' AND e.IDEXTTRANSF IS NULL AND e.CODCAIXATRANSF IS NULL), mantendo separadamente taxas de cartão (e.ETAXACARTAO = 'T') como saída real!
   * COMPENSADO vs. NÃO COMPENSADO: Total Créditos = SUM(CASE WHEN VALOR >= 0 THEN VALOR ELSE 0 END); Total Débitos = SUM(CASE WHEN VALOR < 0 THEN ABS(VALOR) ELSE 0 END); Saldo efetivo compensado = SUM(CASE WHEN COMPENSADO = 'T' THEN VALOR ELSE 0 END); Não Compensado (cartões/cheques) = SUM(CASE WHEN COALESCE(COMPENSADO,'F') <> 'T' THEN VALOR ELSE 0 END).
   * SALDO DO PERÍODO vs. ACUMULADO: para movimento do período some BETWEEN dataInicio AND dataFim; para saldo acumulado da conta até dataFim some COALESCE(c.SALDOINICIAL, 0) + SUM(e.VALOR) com e.DATA <= dataFim (informe sempre qual base exibiu).
 ${caixaRule}${codCaixa ? `\n  * Caixa padrão desta empresa: TRIM(CODCAIXA) = '${codCaixa}'.` : ''}${extratoLancLine}
@@ -619,40 +652,52 @@ ${caixaRule}${codCaixa ? `\n  * Caixa padrão desta empresa: TRIM(CODCAIXA) = '$
 - FBANDEIRA (bandeiras de cartão): CODBANDEIRA (PK), DESCRICAO, INATIVO.
 - FSESSAOCAIXA (turnos/aberturas de caixa PDV — OPCIONAL, nem toda empresa usa): IDSESSAO (PK), CODEMPRESA, CODCAIXA, CODFILIAL, NUMEROCAIXA, DATAHORAABERTURA, DATAHORAFECHAMENTO, ${sessaoCols}.
 - FSESSAOCAIXAFECHAMENTO (fechamento/quebra por forma — OPCIONAL): IDSESSAO (FK FSESSAOCAIXA), CODEMPRESA, CODFORMA (FK FFORMAPAG), VALORCALCULADO, VALORINFORMADO, DIFERENCA, SALDO.
-  * REGRA DE CAIXA: use SEMPRE FEXTRATO como fonte primária de caixa; consulte FSESSAOCAIXA/FSESSAOCAIXAFECHAMENTO apenas quando perguntarem explicitamente sobre abertura/fechamento de turno ou quebra de caixa (e, se retornar vazio/desatualizado, informe e responda via FEXTRATO).`);
+  * REGRA DE CAIXA: use SEMPRE FEXTRATO como fonte primária de caixa; consulte OBRIGATORIAMENTE FSESSAOCAIXA/FSESSAOCAIXAFECHAMENTO quando perguntarem sobre abertura/fechamento de turno ou quebra de caixa (citando sempre os valores em R$ das diferenças encontradas); somente após confirmar 0 registros na consulta, informe explicitamente que a empresa não utiliza controle de turnos e apresente o resumo via FEXTRATO.`);
   }
 
   const recipes: string[] = [
-    `1. Dia da semana de maior venda de um produto: descubra o CODPRD via "consultar_itens" (ou TPRODUTO.NOMEFANTASIA), depois agrupe TMOVITENS i JOIN TMOV v ON v.IDMOV = i.IDMOV AND v.CODEMPRESA = i.CODEMPRESA por EXTRACT(WEEKDAY FROM v.DATAEMISSAO) usando CASE para nome do dia em português, somando i.QUANTIDADE e (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0)).`,
-    `2. Horários de pico de vendas: agrupe TMOV v (vendas válidas) por EXTRACT(HOUR FROM v.HORARIOEMISSAO) AS HORA, retornando COUNT(v.IDMOV) AS QTD_VENDAS e SUM(v.VALORLIQUIDO) AS FATURAMENTO, ordenando por HORA ou FATURAMENTO DESC.`,
-    `3. Faturamento por Grupo / Marca / Tipo de Produto: faça JOIN TMOVITENS i → TMOV v → TPRODUTO p → LEFT JOIN TGRUPO g ON g.CODGRUPO = p.CODGRUPO AND g.CODEMPRESA = p.CODEMPRESA (ou TFAB f ON f.CODFAB = p.CODFAB / TTIPOPROD tp ON tp.CODTIPO = p.CODTIP), somando receita líquida do item e quantidade.`,
-    `4. Vendas à vista vs. parcelado / por condição de pagamento: faça JOIN TMOV v → TCONDPGTO cp ON cp.CODCONDPGTO = v.CODCPG AND cp.CODEMPRESA = v.CODEMPRESA, agrupando por cp.AVISTA ('T'=À Vista, 'F'=A Prazo) ou cp.NOME, com COUNT(v.IDMOV), SUM(v.VALORLIQUIDO) e AVG(v.VALORLIQUIDO).`,
-    `5. Conversão real de Orçamentos em Vendas: use TMOVREL r JOIN TMOV vo ON vo.IDMOV = r.IDMOVORIGEM AND vo.CODEMPRESA = r.CODEMPRESA JOIN TMOV vd ON vd.IDMOV = r.IDMOVDESTINO AND vd.CODEMPRESA = r.CODEMPRESA filtrando vo.CODTMV IN (${codsOrcamento}) e vd.CODTMV IN (${codsVenda}) (sem cancelados).`,
-    `6. Produtos mais vendidos juntos (cesta de compras): self-join TMOVITENS a JOIN TMOVITENS b ON a.IDMOV = b.IDMOV AND a.CODEMPRESA = b.CODEMPRESA AND a.CODPRD < b.CODPRD JOIN TMOV v ON v.IDMOV = a.IDMOV AND v.CODEMPRESA = a.CODEMPRESA (LEFT JOIN TPRODUTO pa/pb usando NOMEFANTASIA), janela padrão 90 dias, COUNT(DISTINCT a.IDMOV) AS PEDIDOS_JUNTOS.`,
-    `7. Clientes recorrentes inativos (churn): agrupe TMOV v JOIN FCFO c ON c.CODCFO = v.CODCFO AND c.CODEMPRESA = v.CODEMPRESA por cliente com COUNT(v.IDMOV) >= 2 e HAVING MAX(v.DATAEMISSAO) < DATEADD(-60 DAY TO CURRENT_DATE).`,
+    `1. Mapa de Calor (Dia da Semana × Horário de Pico): em TMOV v (vendas válidas ${codsVenda}, sem cancelados, janela padrão 90d), execute OBRIGATORIAMENTE 2 consultas separadas (NUNCA uma única tabela cruzada DIA × HORA com FIRST 30 que corta os dados!): (1) SELECT FIRST 7 agrupando por EXTRACT(WEEKDAY FROM v.DATAEMISSAO) com COUNT(DISTINCT v.DATAEMISSAO) AS DIAS_ABERTOS, COUNT(*) AS QTD_VENDAS, SUM(v.VALORLIQUIDO) AS FATURAMENTO e CAST(SUM(v.VALORLIQUIDO) / NULLIF(COUNT(DISTINCT v.DATAEMISSAO), 0) AS NUMERIC(12,2)) AS MEDIA_POR_DIA_ABERTO (evita distorção de feriados/domingos); e (2) SELECT FIRST 24 agrupando por EXTRACT(HOUR FROM v.HORARIOEMISSAO) com COUNT(*) AS QTD_VENDAS, SUM(v.VALORLIQUIDO) AS FATURAMENTO e AVG(v.VALORLIQUIDO) AS TICKET_MEDIO.`,
+    `2. Cesta de Compras / Cross-Sell: faça self-join usando tabela derivada com DISTINCT (IDMOV, CODPRD) para evitar duplicidade de linhas repetidas no mesmo pedido: FROM (SELECT DISTINCT i.IDMOV, i.CODPRD FROM TMOVITENS i JOIN TMOV v ON v.IDMOV=i.IDMOV AND v.CODEMPRESA=i.CODEMPRESA WHERE vendas válidas últimos 90d) a JOIN (...) b ON b.IDMOV=a.IDMOV AND a.CODPRD < b.CODPRD, retornando vezes juntos + % de afinidade sobre o total de vendas de cada item (mín. 5 ocorrências).`,
+    `3. Funil Real de Orçamentos & Dinheiro Esfriando: em uma tabela derivada partindo dos orçamentos filtrados no período (TMOV vo com ${codsOrcamento}, últimos 90d, sem cancelados), faça LEFT JOIN em TMOVREL r1 -> TMOV vd1 (vendas válidas ${codsVenda}) E também em 2º salto para empresas com O.S./pré-venda intermediária (LEFT JOIN TMOV vm ON vm.IDMOV=r1.IDMOVDESTINO AND vm.CODEMPRESA=r1.CODEMPRESA AND vd1.IDMOV IS NULL AND (vm.STATUS IS NULL OR vm.STATUS<>'C') AND vm.DATACANCELAMENTOMOV IS NULL LEFT JOIN TMOVREL r2 ON r2.IDMOVORIGEM=vm.IDMOV AND r2.CODEMPRESA=vm.CODEMPRESA LEFT JOIN TMOV vd2 ON vd2.IDMOV=r2.IDMOVDESTINO AND vd2.CODEMPRESA=r2.CODEMPRESA AND vd2.CODTMV IN (${codsVenda}) AND (vd2.STATUS IS NULL OR vd2.STATUS<>'C') AND vd2.DATACANCELAMENTOMOV IS NULL), colapsando por GROUP BY vo.IDMOV, vo.CODVEN1, vo.DATAEMISSAO, vo.VALORLIQUIDO com MIN(COALESCE(vd1.DATAEMISSAO, vd2.DATAEMISSAO)) AS DT_VENDA (evita dupla contagem e roda em <60ms!). Execute 1 consulta âncora consolidada geral (sem GROUP BY vendedor) trazendo TOTAL_ORCAMENTOS, VALOR_ORCAMENTOS, CONVERTIDOS, VALOR_CONVERTIDO, CONV_QTD_PCT, CONV_VAL_PCT e TEMPO_MEDIO_DIAS já calculados no SQL (NUNCA some linhas de vendedores mentalmente!) + 1 consulta agrupada por vendedor com os mesmos percentuais calculados no SQL. Liste também os Top 5 maiores orçamentos abertos recentes quando solicitado.`,
+    `4. Índice de Devoluções (Produto, Marca e Vendedor): combine vendas (${codsVenda}) + devoluções de venda (${codsDevolVendaSql})${allowPurchaseMovements ? ` + entradas líquidas de compra (${codsCompraSql} menos ${codsDevolCompraSql} com sinal -1)` : ''} nos últimos 90d. Exiba Qtd/Valor Vendido${allowPurchaseMovements ? ', Qtd/Valor de Entradas Líquidas' : ''} e Qtd/Valor Devolvido + taxa % (NUNCA divida por zero: se venda no período = 0, informe "venda anterior ao período"!). Priorize o ranking pelo valor devolvido (R$) + nº de ocorrências. No corte por vendedor, alerte caso devoluções emitidas pelo cliente estejam concentradas em um operador administrativo.`,
+    `5. Estoque Encalhado (Dinheiro Parado): filtre TPRODUTO p com p.CODPRDPRINCIPAL IS NULL AND p.TIPO = 'P' AND COALESCE(p.INATIVO,'F') <> 'T' AND COALESCE(p.SALDOGERALFISICO,0) > 0. Cruzar com a última venda (${codsVenda}) em tabela derivada${allowPurchaseMovements ? ` E com a última compra (${codsCompraSql}) para EXCLUIR (ou separar em linha própria) itens comprados nos últimos 90 dias (evita classificar reposição nova como encalhe!)` : ''}. Traga âncora do estoque ativo total, faixas (≤90d, 91–180d, >180d, nunca vendeu) e Top 5 parados (>180d) valorados por ${allowCostColumns ? `CUSTOUNITARIO (capital empatado) + ${tabelaPreco}` : `${tabelaPreco} (valor a preço de venda, sem custo)`}.`,
+    `6. Risco Iminente de Ruptura (Cobertura em Dias): calcule o giro líquido dos últimos 60 dias (${codsVenda} abatendo ${codsDevolVendaSql} com sinal -1) exigindo recorrência mínima (>= 5 vendas distintas no período, evitando compras avulsas sob encomenda). Separe em 3 blocos ordenados por faturamento dos últimos 60d: (a) Crítico — cobertura <= 15 dias (SALDOGERALFISICO / (QTD_60D / 60.0)); (b) Já zerados (SALDOGERALFISICO = 0) com alta demanda; (c) Saldo negativo (SALDOGERALFISICO < 0) como alerta de inventário/nota de entrada pendente.`,
+    `7. Faturamento por Grupo / Marca / Condição de Pagamento / Churn de Clientes: faça JOIN TMOVITENS → TMOV → TPRODUTO → TGRUPO/TFAB/TTIPOPROD (ou TMOV → TCONDPGTO.AVISTA para À Vista vs. A Prazo; ou clientes com COUNT(v.IDMOV) >= 2 e MAX(v.DATAEMISSAO) < DATEADD(-60 DAY TO CURRENT_DATE) para inatividade).`,
   ];
 
   if (allowCostColumns) {
     recipes.push(
-      `8. Lucro Bruto, Margem e Markup (padrão oficial TGA): venda líquida = SUM(sinal * (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0) - COALESCE(i.RATEIODESCSERV,0) + COALESCE(i.VALORDESP,0) + COALESCE(i.RATEIODESP,0) + COALESCE(i.RATEIOSEGURO,0) + COALESCE(i.RATEIOFRETE,0))); custo padrão TGA = SUM(sinal * i.QUANTIDADE * COALESCE(NULLIF(i.CUSTOUNITARIO,0), p.CUSTOUNITARIO, 0)) (use CUSTOMEDIO apenas se o usuário pedir pelo custo médio). Calcule e apresente SEMPRE ambos rotulados: Lucro Bruto (R$), Margem Bruta (% sobre venda = (lucro/venda)*100) e Markup (% sobre custo = (lucro/custo)*100 e fator venda/custo).`
+      `8. Alarme de Custo que Subiu sem Reajuste de Preço: faça JOIN de TPRODCUSTOHIST h com a última alteração de cada produto no período (subconsulta GROUP BY CODPRD, CODEMPRESA com MAX(DATAALTERACAO)) e JOIN TPRODUTO p ON p.CODPRD=h.CODPRD AND p.CODEMPRESA=h.CODEMPRESA, filtrando WHERE h.CUSTO='CUSTOUNITARIO' AND COALESCE(h.VALORANTERIOR,0)>0 AND h.NOVOVALOR > h.VALORANTERIOR * 1.05 AND p.CODPRDPRINCIPAL IS NULL AND p.TIPO='P' AND COALESCE(p.INATIVO,'F')<>'T' AND COALESCE(p.${tabelaPreco},0)>0 AND (p.${dataBasePreco} IS NULL OR p.${dataBasePreco} < CAST(h.DATAALTERACAO AS DATE)). Retorne TODOS os itens qualificados (tanto os que ainda mantêm margem positiva reduzida quanto os que ficaram abaixo do custo!), selecionando p.CODPRD, p.NOMEFANTASIA, h.VALORANTERIOR, h.NOVOVALOR, CAST(((h.NOVOVALOR - h.VALORANTERIOR) * 100.0 / h.VALORANTERIOR) AS NUMERIC(10,2)) AS ALTA_PCT, p.${tabelaPreco} AS PRECO_VENDA, p.${dataBasePreco} AS DATA_PRECO, p.SALDOGERALFISICO, IIF(p.${tabelaPreco} > h.NOVOVALOR, 'Margem reduzida', 'Abaixo do custo') AS ALERTA, ordenados por ALTA_PCT DESC (e informe a contagem total de itens afetados via consulta âncora).`
     );
     recipes.push(
-      `9. Valorização de Estoque a Custo (padrão TGA): filtre TPRODUTO p com p.CODPRDPRINCIPAL IS NULL AND p.TIPO = 'P' AND COALESCE(p.INATIVO,'F') <> 'T', usando p.CUSTOUNITARIO como base padrão (e informe se usou Custo Unitário/Médio e se incluiu saldos negativos).`
+      `9. Lucro Bruto, Falsos Campeões & Desconto vs. Lucro por Vendedor (padrão oficial TGA): venda líquida = SUM(sinal * (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0) - COALESCE(i.RATEIODESCSERV,0) + COALESCE(i.VALORDESP,0) + COALESCE(i.RATEIODESP,0) + COALESCE(i.RATEIOSEGURO,0) + COALESCE(i.RATEIOFRETE,0))); custo padrão oficial TGA (*Resumo de Lucro Bruto — Custo Unit. Atual*) = SUM(sinal * i.QUANTIDADE * COALESCE(p.CUSTOUNITARIO, 0)) (use i.CUSTOUNITARIO somente se pedirem custo histórico da época da venda, ou p.CUSTOMEDIO se pedirem custo médio). Na consulta âncora geral, calcule diretamente no SQL VENDA_LIQ, CUSTO_TOTAL, LUCRO_BRUTO, MARGEM_PCT ((LUCRO/VENDA)*100) e MARKUP_PCT ((LUCRO/CUSTO)*100) para evitar erro de arredondamento mental, sempre rotulando **Margem Bruta (% s/ venda)** e **Markup (% s/ custo)**. Para Falsos Campeões, pegue os Top 25 em faturamento (FROM (SELECT FIRST 25 ... ORDER BY VENDA DESC) t), filtre WHERE t.MARGEM_PCT < media_loja e ordene por ORDER BY t.MARGEM_PCT ASC — PROIBIDO filtrar LUCRO > 0 ou MARGEM > 0 no HAVING/WHERE, pois itens vendidos com margem NEGATIVA (prejuízo) são os falsos campeões mais graves! Para Desconto vs. Lucro por Vendedor, SEMPRE exiba Vendas (${codsVenda}) e Devoluções (${codsDevolVendaSql}) em colunas separadas e avise se algum código concentrar devoluções administrativas.`
+    );
+    recipes.push(
+      `10. Concentração & Variação de Preço por Fornecedor: para compras líquidas por fornecedor, combine compras (${codsCompraSql}) e devoluções de compra (${codsDevolCompraSql} com sinal -1), usando COALESCE(NULLIF(TRIM(c.NOMEFANTASIA),''), c.NOME) e trazendo âncora total de compras + % de cada fornecedor. Para diferença de preço entre fornecedores no mesmo produto (últimos 12 meses), use apenas entradas de compra (${codsCompraSql}) agrupando por (CODPRD, CODUND, CODCFO) com >= 2 fornecedores na mesma unidade CODUND e volume relevante; sinalize variações extremas (>100%) como possível diferença de embalagem/imposto/frete na NF.`
     );
   }
 
   recipes.push(
-    `${recipes.length + 1}. Comissão sobre Faturamento: filtre COALESCE(p.NAOCOMISSIONADO,'F') = 'F' e aplique a cascata de % do TGA via COALESCE(NULLIF(i.PERCCOM1,0), NULLIF(pr.COMISSAO,0), NULLIF(p.PERCENTCOMISSAO,0), NULLIF(g.COMISSAO,0), NULLIF(tp.COMISSAO,0), NULLIF(v.PERCCOMISSAO,0), NULLIF(cp.COMISSAO1,0), vd.COMISSAO1, 0) sobre a receita líquida do item (abatendo devoluções 2.3.xx com sinal -1 e considerando também v.DATASAIDA nas devoluções).`
+    `${recipes.length + 1}. Comissão sobre Faturamento: filtre COALESCE(p.NAOCOMISSIONADO,'F') = 'F' e aplique a cascata de % do TGA via COALESCE(NULLIF(i.PERCCOM1,0), NULLIF(pr.COMISSAO,0), NULLIF(p.PERCENTCOMISSAO,0), NULLIF(g.COMISSAO,0), NULLIF(tp.COMISSAO,0), NULLIF(v.PERCCOMISSAO,0), NULLIF(cp.COMISSAO1,0), vd.COMISSAO1, 0) sobre a receita líquida do item (abatendo devoluções com sinal -1 e considerando também v.DATASAIDA nas devoluções).`
   );
 
   if (canSeeAnyFinance) {
     recipes.push(
-      `${recipes.length + 1}. Receitas ou despesas por Centro de Custo: em FLANRATCCUSTO filtre SEMPRE r.INATIVO = 'F' e APENAS 1 ORIGEM ('E' com EFETIVADO='T' para caixa efetivo, 'L' títulos ou 'M' movimentos) — ou faça JOIN FLAN f / FEXTRATO e com FCCUSTO cc, respeitando PAGREC/DC/TIPO do cargo.`
+      `${recipes.length + 1}. Aging List de Inadimplência & Pagadores Crônicos: em FLAN f LEFT JOIN FTIPODOC td ON td.CODTIPODOC=f.CODTDO AND td.CODEMPRESA=f.CODEMPRESA (PAGREC='R', STATUSLAN='A', INATIVO='F'/NULL, DESCONTADO='F', sem cheque, COALESCE(td.CLASSIFICACAO,'') NOT IN ('P','V','A','D')), classifique por (CURRENT_DATE - f.DATAVENCIMENTO) em faixas (A vencer, 1–15d, 16–30d, 31–60d, 61–90d, >90d) trazendo âncora total da carteira + Top 5 inadimplentes com LEFT JOIN FCONCEITOS fc ON fc.CODCONCEITO=c.CODCONCEITO AND fc.CODEMPRESA=c.CODEMPRESA projetando SEMPRE CASE WHEN fc.BLOQVENDA = 'T' THEN 'Bloqueado' ELSE 'Liberado' END AS SITUACAO_CREDITO (em linguagem humana — jamais exiba 'BLOQVENDA' nem 'T'/'F' na tabela ou texto!). Para Pagadores Crônicos (últimos 12m, PAGREC='R', STATUSLAN='B', >= 5 títulos, CODCFO <> 'C00000'), faça OBRIGATORIAMENTE JOIN FCFO c ON c.CODCFO=f.CODCFO AND c.CODEMPRESA=f.CODEMPRESA LEFT JOIN FTIPODOC td ON td.CODTIPODOC=f.CODTDO AND td.CODEMPRESA=f.CODEMPRESA filtrando COALESCE(TRIM(c.TIPO),'C') IN ('C','A') (exclui fornecedores TIPO='F'), COALESCE(TRIM(td.CLASSIFICACAO),'') NOT IN ('P','V','A','D') (exclui devoluções DV e previsões), COALESCE(TRIM(f.CODTDO),'') NOT IN ('PRE','PRV') e (f.DATABAIXA - f.DATAVENCIMENTO) BETWEEN -90 AND 365 (proteção contra datas digitadas erradas!), usando AVG(CAST((f.DATABAIXA - f.DATAVENCIMENTO) AS NUMERIC(10,2))).`
+    );
+    recipes.push(
+      `${recipes.length + 1}. Receitas ou Despesas por Centro de Custo: em FLANRATCCUSTO filtre SEMPRE r.INATIVO = 'F' e APENAS 1 ORIGEM ('E' com EFETIVADO='T' para caixa efetivo, 'L' títulos ou 'M' movimentos) — ou faça JOIN FLAN f / FEXTRATO e com FCCUSTO cc, respeitando PAGREC/DC/TIPO do cargo.`
+    );
+  }
+
+  if (canSeeCaixa && canSeePagar && canSeeAnyFinance) {
+    recipes.push(
+      `${recipes.length + 1}. Ponte Executiva "Faturei X, Cadê o Dinheiro?": (1) Faturamento líquido do período em TMOV (${codsVenda} menos ${codsDevolVendaSql} com sinal -1) quebrado em À Vista vs. A Prazo (TCONDPGTO.AVISTA); (2) Entradas e Saídas REAIS de caixa em FEXTRATO (DATACANCELAMENTO IS NULL, caixa ativo, sem transferências internas), retornando explicitamente 4 colunas no SQL para zero ambiguidade: ENTRADAS_REAIS (VALOR >= 0 AND TIPO <> 'T' AND IDEXTTRANSF IS NULL AND CODCAIXATRANSF IS NULL), SAIDAS_SEM_TAXA (VALOR < 0 AND TIPO <> 'T' AND IDEXTTRANSF IS NULL AND CODCAIXATRANSF IS NULL AND COALESCE(ETAXACARTAO,'F') <> 'T'), TAXAS_CARTAO (VALOR < 0 AND COALESCE(ETAXACARTAO,'F') = 'T') e SAIDAS_REAIS_TOTAL (VALOR < 0 AND ((TIPO <> 'T' AND IDEXTTRANSF IS NULL AND CODCAIXATRANSF IS NULL) OR COALESCE(ETAXACARTAO,'F') = 'T')); (3) Top 5 destinos das saídas via FLANRATCCUSTO (ORIGEM='E', EFETIVADO='T', INATIVO='F', DC='D'); (4) Títulos gerados no período ainda em aberto em FLAN + pressão de contas a pagar dos próximos 30 dias.`
     );
   }
 
   const schemaPrompt = `
-DICIONÁRIO HOMOLOGADO DO ERP (FIREBIRD 5.0 - TGA.FDB v2.5 - MODO ANÁLISE AVANÇADA):
+DICIONÁRIO HOMOLOGADO DO ERP (FIREBIRD 5.0 - TGA.FDB v2.7 - MODO ANÁLISE AVANÇADA):
 Use EXCLUSIVAMENTE as tabelas abaixo em "executar_consulta_leitura_segura": [${allowedTables.join(', ')}].
 ${sections.join('\n')}
 
@@ -661,6 +706,7 @@ REGRAS OBRIGATÓRIAS DE SINTAXE E SEGURANÇA FIREBIRD 5.0:
 - Limite de linhas: use sempre SELECT FIRST N (JAMAIS LIMIT ou TOP; teto máximo 50 linhas; se omitido, aplica FIRST 30). Para rankings e listagens em que o usuário NÃO especificar a quantidade, use por padrão SELECT FIRST 5 (Top 5); para séries fechadas (horas do dia = FIRST 24, dias da semana = FIRST 7, meses = FIRST 12) traga a série necessária; se o usuário pedir explicitamente uma quantidade (ex.: "Top 15", "Top 20"), use exatamente o número pedido.
 - Janela de período padrão: quando o usuário NÃO informar data/período em análises de picos, tendências, rankings ou comportamento, aplique por padrão os últimos 90 dias (DATEADD(-90 DAY TO CURRENT_DATE) até CURRENT_DATE) — ou o histórico completo se ele pedir explicitamente "geral"/"histórico" — e SEMPRE informe claramente na resposta qual período foi analisado.
 - Inicie sempre com SELECT (para subconsulta, use tabela derivada em FROM (SELECT ...) t; não use WITH).
+- Diferença em dias entre duas colunas DATE no Firebird: prefira aritmética direta (CURRENT_DATE - f.DATAVENCIMENTO) ou (f.DATABAIXA - f.DATAVENCIMENTO) em vez de DATEDIFF(... FROM ...).
 - Não inclua comentários SQL (-- ou /* */) nem múltiplos comandos (;).
 - Em JOINs entre tabelas do ERP, inclua CODEMPRESA quando ambas possuírem a coluna (ex.: ON p.CODPRD = i.CODPRD AND p.CODEMPRESA = i.CODEMPRESA) e qualifique sempre colunas com alias (ex.: i.QUANTIDADE, v.DATAEMISSAO).
 - Dia da semana: EXTRACT(WEEKDAY FROM v.DATAEMISSAO) -> 0=Domingo, 1=Segunda, 2=Terça, 3=Quarta, 4=Quinta, 5=Sexta, 6=Sábado.

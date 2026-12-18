@@ -10,13 +10,17 @@ import {
   setCachedCompanyId,
 } from '../services/api.js';
 import { AuthContext } from './useAuth.js';
+import { createDemoAuthObjects, isDemoMode } from '../demo/demoMode.js';
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const demoActive = isDemoMode();
+  const demoAuth = useMemo(() => (demoActive ? createDemoAuthObjects() : null), [demoActive]);
+
+  const [user, setUser] = useState<User | null>(() => demoAuth?.user ?? null);
   const [session, setSession] = useState<Session | null>(null);
-  const [profile, setProfile] = useState<UserProfileDTO | null>(null);
-  const [company, setCompany] = useState<CompanyDTO | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [profile, setProfile] = useState<UserProfileDTO | null>(() => demoAuth?.profile ?? null);
+  const [company, setCompany] = useState<CompanyDTO | null>(() => demoAuth?.company ?? null);
+  const [isLoading, setIsLoading] = useState(() => !demoActive);
 
   // Deduplica chamadas simultâneas ou repetidas de syncUserProfile (getSession + onAuthStateChange / signIn)
   const inFlightSyncRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
@@ -52,7 +56,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    if (!user) return;
+    if (demoActive || !user) return;
     try {
       const res = await fetchUserProfile(user.id);
       setProfile(res.profile);
@@ -60,9 +64,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err) {
       console.error('Erro ao atualizar perfil:', err);
     }
-  }, [user]);
+  }, [demoActive, user]);
 
   useEffect(() => {
+    if (demoActive) {
+      setIsLoading(false);
+      return;
+    }
+
     // Timer de segurança para nunca travar tela em loading infinito
     const safetyTimer = setTimeout(() => {
       setIsLoading(false);
@@ -111,7 +120,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       clearTimeout(safetyTimer);
       subscription.unsubscribe();
     };
-  }, [loadUserData]);
+  }, [demoActive, loadUserData]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     try {
@@ -168,6 +177,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   const signOut = useCallback(async () => {
+    if (demoActive) {
+      if (typeof window !== 'undefined') {
+        window.location.assign('/');
+      }
+      return;
+    }
     await supabase.auth.signOut();
     lastSyncedUserIdRef.current = null;
     setCachedAuthToken(null);
@@ -181,7 +196,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch {
       // ignora em modo privado
     }
-  }, []);
+  }, [demoActive]);
 
   const claimCompany = useCallback(async (activationCode: string) => {
     if (!user) throw new Error('Usuário não autenticado.');
@@ -191,7 +206,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return { success: true, company: result.company };
   }, [user]);
 
-  const isAdmin = profile?.role === 'admin' || user?.email?.toLowerCase() === 'felipealves13tga@hotmail.com';
+  const isAdmin =
+    !demoActive &&
+    (profile?.role === 'admin' || user?.email?.toLowerCase() === 'felipealves13tga@hotmail.com');
   const hasCompany = Boolean(profile?.companyId || company?.id);
 
   const contextValue = useMemo(

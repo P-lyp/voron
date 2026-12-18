@@ -6,6 +6,7 @@ import {
   rejectCustomerRegistration,
 } from '../services/api.js';
 import { CustomerErpDTO, CustomerRegistrationRecord } from '@ai-db/shared';
+import { isDemoMode } from '../demo/demoMode.js';
 
 const ShareCustomerLinkModal = lazy(() =>
   import('../components/ShareCustomerLinkModal.js').then((m) => ({
@@ -38,6 +39,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   companySlug,
   companyName,
 }) => {
+  const showAutoCadastro = !isDemoMode();
   const [searchTerm, setSearchTerm] = useState('');
   const [erpCustomers, setErpCustomers] = useState<CustomerErpDTO[]>([]);
   const [pendingRegistrations, setPendingRegistrations] = useState<CustomerRegistrationRecord[]>([]);
@@ -103,10 +105,11 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
     [companySlug]
   );
 
-  // Carrega fila de pendentes na inicialização
+  // Carrega fila de pendentes na inicialização (apenas quando auto-cadastro estiver ativo)
   useEffect(() => {
+    if (!showAutoCadastro) return;
     loadPending();
-  }, [loadPending]);
+  }, [loadPending, showAutoCadastro]);
 
   // Busca inicial imediata (sem duplicação) e debounced nas digitações subsequentes
   useEffect(() => {
@@ -189,24 +192,26 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
   return (
     <div className="space-y-4 pb-6 animate-fade-in">
       {/* Barra de Ação Superior Refinada (Apple HIG & M3) */}
-      <div className="flex items-center justify-between gap-3 pt-0.5">
-        <p className="text-xs text-stone-500 font-medium">
-          Gestão cadastral e consulta ao ERP
-        </p>
+      {showAutoCadastro && (
+        <div className="flex items-center justify-between gap-3 pt-0.5">
+          <p className="text-xs text-stone-500 font-medium">
+            Gestão cadastral e consulta ao ERP
+          </p>
 
-        {/* Botão de Compartilhar Link com Recipiente Tonal Elegante (>= 44px Apple HIG) */}
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic(8);
-            setIsShareModalOpen(true);
-          }}
-          className="min-h-[44px] px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200/80 font-semibold text-xs flex items-center gap-2 active:scale-95 transition-all shadow-2xs cursor-pointer shrink-0"
-        >
-          <Share2 className="w-4 h-4 text-emerald-700" />
-          <span>Compartilhar Link</span>
-        </button>
-      </div>
+          {/* Botão de Compartilhar Link com Recipiente Tonal Elegante (>= 44px Apple HIG) */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8);
+              setIsShareModalOpen(true);
+            }}
+            className="min-h-[44px] px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200/80 font-semibold text-xs flex items-center gap-2 active:scale-95 transition-all shadow-2xs cursor-pointer shrink-0"
+          >
+            <Share2 className="w-4 h-4 text-emerald-700" />
+            <span>Compartilhar Link</span>
+          </button>
+        </div>
+      )}
 
       {/* Alerta de Ação */}
       {actionMessage && (
@@ -236,7 +241,7 @@ export const CustomersScreen: React.FC<CustomersScreenProps> = ({
       )}
 
       {/* Seção 1: Fila de Cadastros Pendentes de Aprovação */}
-      {pendingRegistrations.length > 0 && (
+      {showAutoCadastro && pendingRegistrations.length > 0 && (
         <div className="bg-amber-50/80 rounded-3xl p-4 sm:p-5 border border-amber-200/90 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">

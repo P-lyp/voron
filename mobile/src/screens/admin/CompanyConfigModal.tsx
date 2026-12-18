@@ -93,6 +93,9 @@ const defaultBusinessRules: BusinessRules = {
   movimentos: {
     orcamento: ['2.2.01'],
     venda: ['2.2.03'],
+    devolucaoVenda: [],
+    compra: [],
+    devolucaoCompra: [],
   },
   financeiro: {
     moduloAtivo: 'AMBOS',
@@ -281,26 +284,23 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
     setTimeout(checkScrollState, 300);
   };
 
-  // Entradas manuais para adicionar códigos customizados
-  const [customOrcamento, setCustomOrcamento] = useState('');
-  const [customVenda, setCustomVenda] = useState('');
+  // Entradas manuais para adicionar códigos customizados por tipo de movimento
+  type MovimentoGroupKey = 'orcamento' | 'venda' | 'devolucaoVenda' | 'compra' | 'devolucaoCompra';
+  const [customMovInputs, setCustomMovInputs] = useState<Record<MovimentoGroupKey, string>>({
+    orcamento: '',
+    venda: '',
+    devolucaoVenda: '',
+    compra: '',
+    devolucaoCompra: '',
+  });
 
-  const handleAddCustomOrcamento = () => {
-    const code = customOrcamento.trim();
+  const handleAddCustomMovimento = (field: MovimentoGroupKey) => {
+    const code = (customMovInputs[field] || '').trim();
     if (!code) return;
-    if (!(rules.movimentos?.orcamento || []).includes(code)) {
-      toggleOrcamento(code);
+    if (!(rules.movimentos?.[field] || []).includes(code)) {
+      toggleMovimento(field, code);
     }
-    setCustomOrcamento('');
-  };
-
-  const handleAddCustomVenda = () => {
-    const code = customVenda.trim();
-    if (!code) return;
-    if (!(rules.movimentos?.venda || []).includes(code)) {
-      toggleVenda(code);
-    }
-    setCustomVenda('');
+    setCustomMovInputs((prev) => ({ ...prev, [field]: '' }));
   };
 
   // Estados da busca no Firebird
@@ -674,33 +674,17 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
     }
   };
 
-  // Alterna movimento de orçamento
-  const toggleOrcamento = (cod: string) => {
+  // Alterna movimento em qualquer grupo configurado (orçamento, venda, devoluções e compras)
+  const toggleMovimento = (field: MovimentoGroupKey, cod: string) => {
     setRules((prev) => {
-      const current = prev.movimentos?.orcamento || [];
+      const current = prev.movimentos?.[field] || [];
       const exists = current.includes(cod);
       const updated = exists ? current.filter((c) => c !== cod) : [...current, cod];
       return {
         ...prev,
         movimentos: {
           ...prev.movimentos,
-          orcamento: updated,
-        },
-      };
-    });
-  };
-
-  // Alterna movimento de venda
-  const toggleVenda = (cod: string) => {
-    setRules((prev) => {
-      const current = prev.movimentos?.venda || [];
-      const exists = current.includes(cod);
-      const updated = exists ? current.filter((c) => c !== cod) : [...current, cod];
-      return {
-        ...prev,
-        movimentos: {
-          ...prev.movimentos,
-          venda: updated,
+          [field]: updated,
         },
       };
     });
@@ -897,7 +881,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
             className="flex px-4 sm:px-6 bg-white overflow-x-auto no-scrollbar space-x-1 sm:space-x-2 scroll-smooth"
           >
             {[
-              { key: 'movimentos', label: 'Orçamentos & Vendas', icon: Sliders },
+              { key: 'movimentos', label: 'Movimentos ERP', icon: Sliders },
               { key: 'itens', label: 'Itens & Estoque', icon: Package },
               { key: 'cards', label: 'Visão Geral', icon: LayoutDashboard },
               { key: 'cadastro_clientes', label: 'Cadastro de Clientes', icon: UserPlus },
@@ -947,7 +931,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
         {/* Corpo com Rolagem */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {/* ============================================================== */}
-          {/* ABA 1: MOVIMENTOS COMERCIAIS                                   */}
+          {/* ABA 1: MOVIMENTOS COMERCIAIS, COMPRAS E DEVOLUÇÕES             */}
           {/* ============================================================== */}
           {activeTab === 'movimentos' && (
             <div className="space-y-6">
@@ -955,14 +939,14 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                 <div>
                   <h4 className="text-xs font-bold text-[#0f291e]">Consultar Catálogo do ERP</h4>
                   <p className="text-[11px] text-stone-600 mt-0.5">
-                    Busca os movimentos reais cadastrados na tabela <code className="font-mono font-semibold">TTIPOMOV</code> (iniciados em 2.1 e 2.2).
+                    Busca os movimentos reais ativos na tabela <code className="font-mono font-semibold">TTIPOMOV</code> (1.2 Compras, 1.3 Devol. Compra, 2.1 Orçamentos, 2.2 Vendas e 2.3 Devol. Venda).
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleLoadErpMovimentos}
                   disabled={isLoadingErp}
-                  className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 active:scale-95 transition-all min-h-[44px] shrink-0 disabled:opacity-50"
+                  className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 active:scale-95 transition-all min-h-[44px] shrink-0 disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoadingErp ? 'animate-spin' : ''}`} />
                   <span>{isLoadingErp ? 'Buscando no ERP...' : 'Buscar no Firebird'}</span>
@@ -976,195 +960,204 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                 </div>
               )}
 
-              {/* Seção A: Movimento de Orçamento */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
-                    1. Movimento(s) para ORÇAMENTO (Cotações em Aberto)
-                  </label>
-                  <span className="text-[11px] text-stone-500 font-medium">
-                    {(rules.movimentos?.orcamento || []).length} selecionado(s)
-                  </span>
-                </div>
-                <p className="text-xs text-stone-500">
-                  Estes códigos serão somados como orçamentos e propostas em negociação.
-                </p>
+              {(
+                [
+                  {
+                    field: 'orcamento' as MovimentoGroupKey,
+                    title: '1. Movimento(s) para ORÇAMENTO (Cotações em Aberto)',
+                    description:
+                      'Estes códigos serão somados como orçamentos e propostas em negociação no dashboard e no funil de conversão.',
+                    placeholder: 'Ex: 2.1.02',
+                    emptyHint: 'Nenhum código selecionado',
+                    prefixes: ['2.1', '2.2'],
+                    boxCls: 'bg-amber-50/50 border-amber-900/10',
+                    labelCls: 'text-amber-900/80',
+                    pillCls: 'bg-amber-100/80 border-amber-300 text-amber-950',
+                    pillCloseCls: 'hover:bg-amber-300 text-amber-900',
+                    checkedCls: 'bg-amber-50/80 border-amber-300 text-amber-950 font-medium',
+                    checkboxCls: 'text-amber-700 focus:ring-amber-600',
+                    ringCls: 'focus:ring-amber-500/20',
+                  },
+                  {
+                    field: 'venda' as MovimentoGroupKey,
+                    title: '2. Movimento(s) para VENDA (Faturamento Efetivado)',
+                    description:
+                      'Estes códigos serão somados como faturamento real de vendas no dashboard e pelo Copilot (evite marcar Pedido + NF-e juntos para não duplicar).',
+                    placeholder: 'Ex: 2.2.03',
+                    emptyHint: 'Nenhum código selecionado',
+                    prefixes: ['2.2', '2.1'],
+                    boxCls: 'bg-emerald-50/50 border-emerald-900/10',
+                    labelCls: 'text-emerald-900/80',
+                    pillCls: 'bg-emerald-100/80 border-emerald-300 text-emerald-950',
+                    pillCloseCls: 'hover:bg-emerald-300 text-emerald-900',
+                    checkedCls: 'bg-emerald-50/80 border-emerald-300 text-emerald-950 font-medium',
+                    checkboxCls: 'text-emerald-700 focus:ring-emerald-600',
+                    ringCls: 'focus:ring-emerald-700/20',
+                  },
+                  {
+                    field: 'devolucaoVenda' as MovimentoGroupKey,
+                    title: '3. Movimento(s) para DEVOLUÇÃO DE VENDA (Análises Avançadas)',
+                    description:
+                      'Abatidos automaticamente nas análises de lucro líquido, devoluções e margem por vendedor. Se vazio, usa todos os movimentos iniciados em 2.3.',
+                    placeholder: 'Ex: 2.3.01',
+                    emptyHint: 'Automático (todos os 2.3.xx)',
+                    prefixes: ['2.3'],
+                    boxCls: 'bg-rose-50/45 border-rose-900/10',
+                    labelCls: 'text-rose-900/80',
+                    pillCls: 'bg-rose-100/80 border-rose-300 text-rose-950',
+                    pillCloseCls: 'hover:bg-rose-300 text-rose-900',
+                    checkedCls: 'bg-rose-50/80 border-rose-300 text-rose-950 font-medium',
+                    checkboxCls: 'text-rose-700 focus:ring-rose-600',
+                    ringCls: 'focus:ring-rose-500/20',
+                  },
+                  {
+                    field: 'compra' as MovimentoGroupKey,
+                    title: '4. Movimento(s) para COMPRA / ENTRADA DE MERCADORIA',
+                    description:
+                      'Usados em análise de fornecedores, compras recentes no estoque encalhado e base de entradas nas devoluções. Selecione apenas compras de mercadoria (evite ativo imobilizado ou remessa de conserto/garantia). Se vazio, usa 1.2.01 e 1.2.11.',
+                    placeholder: 'Ex: 1.2.01',
+                    emptyHint: 'Automático (1.2.01 e 1.2.11)',
+                    prefixes: ['1.2'],
+                    boxCls: 'bg-sky-50/50 border-sky-900/10',
+                    labelCls: 'text-sky-900/80',
+                    pillCls: 'bg-sky-100/80 border-sky-300 text-sky-950',
+                    pillCloseCls: 'hover:bg-sky-300 text-sky-900',
+                    checkedCls: 'bg-sky-50/80 border-sky-300 text-sky-950 font-medium',
+                    checkboxCls: 'text-sky-700 focus:ring-sky-600',
+                    ringCls: 'focus:ring-sky-500/20',
+                  },
+                  {
+                    field: 'devolucaoCompra' as MovimentoGroupKey,
+                    title: '5. Movimento(s) para DEVOLUÇÃO DE COMPRA (Ao Fornecedor)',
+                    description:
+                      'Abatidos das compras para apurar entradas líquidas por fornecedor e por marca. Se vazio, usa todos os movimentos iniciados em 1.3.',
+                    placeholder: 'Ex: 1.3.03',
+                    emptyHint: 'Automático (todos os 1.3.xx)',
+                    prefixes: ['1.3'],
+                    boxCls: 'bg-stone-100/70 border-stone-900/10',
+                    labelCls: 'text-stone-700',
+                    pillCls: 'bg-stone-200/80 border-stone-300 text-stone-900',
+                    pillCloseCls: 'hover:bg-stone-300 text-stone-800',
+                    checkedCls: 'bg-stone-100 border-stone-400 text-stone-900 font-medium',
+                    checkboxCls: 'text-stone-700 focus:ring-stone-600',
+                    ringCls: 'focus:ring-stone-500/20',
+                  },
+                ]
+              ).map((sec, sIdx) => {
+                const selectedCodes = rules.movimentos?.[sec.field] || [];
+                const filteredCatalog = erpMovimentos.filter((m) =>
+                  sec.prefixes.some((p) => m.codtmv.startsWith(p))
+                );
 
-                {/* Pílulas dos códigos selecionados com botão de remover */}
-                <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-amber-50/50 border border-amber-900/10 min-h-[44px]">
-                  <span className="text-[11px] font-semibold text-amber-900/80 mr-1">Ativos:</span>
-                  {(rules.movimentos?.orcamento || []).length === 0 ? (
-                    <span className="text-xs text-stone-400 italic">Nenhum código selecionado</span>
-                  ) : (
-                    (rules.movimentos?.orcamento || []).map((code) => (
-                      <span
-                        key={code}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/80 border border-amber-300 text-amber-950 font-mono text-xs font-bold shadow-2xs"
-                      >
-                        <span>{code}</span>
-                        <button
-                          type="button"
-                          onClick={() => toggleOrcamento(code)}
-                          className="w-4 h-4 rounded-full hover:bg-amber-300 flex items-center justify-center text-amber-900 font-bold transition-colors cursor-pointer"
-                          title={`Remover ${code}`}
-                          aria-label={`Remover ${code}`}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))
-                  )}
-                </div>
-
-                {/* Input para adicionar manualmente */}
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    placeholder="Código (ex: 2.2.01)"
-                    value={customOrcamento}
-                    onChange={(e) => setCustomOrcamento(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomOrcamento();
-                      }
-                    }}
-                    className="px-3 py-2 text-xs border border-stone-200 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-amber-500/20 max-w-[160px] min-h-[44px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomOrcamento}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 min-h-[44px] active:scale-95 transition-all cursor-pointer"
+                return (
+                  <div
+                    key={sec.field}
+                    className={`space-y-3 ${sIdx > 0 ? 'pt-4 border-t border-stone-100' : ''}`}
                   >
-                    + Adicionar Código
-                  </button>
-                </div>
-
-                {/* Catálogo do Firebird */}
-                {erpMovimentos.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
-                    {erpMovimentos.map((m) => {
-                      const isChecked = (rules.movimentos?.orcamento || []).includes(m.codtmv);
-                      return (
-                        <label
-                          key={`orc-${m.codtmv}`}
-                          className={`flex items-start space-x-3 p-3 rounded-xl border text-xs cursor-pointer transition-all active:scale-[0.99] min-h-[48px] ${
-                            isChecked
-                              ? 'bg-amber-50/80 border-amber-300 text-amber-950 font-medium'
-                              : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleOrcamento(m.codtmv)}
-                            className="mt-0.5 rounded text-amber-700 focus:ring-amber-600"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <span className="font-mono font-bold text-stone-900">{m.codtmv}</span>
-                            <span className="text-stone-600 block truncate">{m.descricao}</span>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Seção B: Movimentos de Venda Efetivada */}
-              <div className="space-y-3 pt-4 border-t border-stone-100">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
-                    2. Movimento(s) para VENDA (Faturamento Efetivado)
-                  </label>
-                  <span className="text-[11px] text-stone-500 font-medium">
-                    {(rules.movimentos?.venda || []).length} selecionado(s)
-                  </span>
-                </div>
-                <p className="text-xs text-stone-500">
-                  Estes códigos serão somados como faturamento real de vendas no dashboard e pelo Copilot.
-                </p>
-
-                {/* Pílulas dos códigos selecionados com botão de remover */}
-                <div className="flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-900/10 min-h-[44px]">
-                  <span className="text-[11px] font-semibold text-emerald-900/80 mr-1">Ativos:</span>
-                  {(rules.movimentos?.venda || []).length === 0 ? (
-                    <span className="text-xs text-stone-400 italic">Nenhum código selecionado</span>
-                  ) : (
-                    (rules.movimentos?.venda || []).map((code) => (
-                      <span
-                        key={code}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100/80 border border-emerald-300 text-emerald-950 font-mono text-xs font-bold shadow-2xs"
-                      >
-                        <span>{code}</span>
-                        <button
-                          type="button"
-                          onClick={() => toggleVenda(code)}
-                          className="w-4 h-4 rounded-full hover:bg-emerald-300 flex items-center justify-center text-emerald-900 font-bold transition-colors cursor-pointer"
-                          title={`Remover ${code}`}
-                          aria-label={`Remover ${code}`}
-                        >
-                          ×
-                        </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
+                        {sec.title}
+                      </label>
+                      <span className="text-[11px] text-stone-500 font-medium shrink-0">
+                        {selectedCodes.length > 0
+                          ? `${selectedCodes.length} selecionado(s)`
+                          : 'Padrão'}
                       </span>
-                    ))
-                  )}
-                </div>
+                    </div>
+                    <p className="text-xs text-stone-500 leading-relaxed">{sec.description}</p>
 
-                {/* Input para adicionar manualmente */}
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    placeholder="Código (ex: 2.2.03)"
-                    value={customVenda}
-                    onChange={(e) => setCustomVenda(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomVenda();
-                      }
-                    }}
-                    className="px-3 py-2 text-xs border border-stone-200 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-emerald-700/20 max-w-[160px] min-h-[44px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomVenda}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 min-h-[44px] active:scale-95 transition-all cursor-pointer"
-                  >
-                    + Adicionar Código
-                  </button>
-                </div>
+                    <div
+                      className={`flex flex-wrap items-center gap-1.5 p-2.5 rounded-xl border min-h-[44px] ${sec.boxCls}`}
+                    >
+                      <span className={`text-[11px] font-semibold mr-1 ${sec.labelCls}`}>
+                        Ativos:
+                      </span>
+                      {selectedCodes.length === 0 ? (
+                        <span className="text-xs text-stone-500 italic">{sec.emptyHint}</span>
+                      ) : (
+                        selectedCodes.map((code) => (
+                          <span
+                            key={code}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-xs font-bold shadow-2xs ${sec.pillCls}`}
+                          >
+                            <span>{code}</span>
+                            <button
+                              type="button"
+                              onClick={() => toggleMovimento(sec.field, code)}
+                              className={`w-5 h-5 rounded-full flex items-center justify-center font-bold transition-colors cursor-pointer ${sec.pillCloseCls}`}
+                              title={`Remover ${code}`}
+                              aria-label={`Remover ${code}`}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))
+                      )}
+                    </div>
 
-                {/* Catálogo do Firebird */}
-                {erpMovimentos.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
-                    {erpMovimentos.map((m) => {
-                      const isChecked = (rules.movimentos?.venda || []).includes(m.codtmv);
-                      return (
-                        <label
-                          key={`ven-${m.codtmv}`}
-                          className={`flex items-start space-x-3 p-3 rounded-xl border text-xs cursor-pointer transition-all active:scale-[0.99] min-h-[48px] ${
-                            isChecked
-                              ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950 font-medium'
-                              : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleVenda(m.codtmv)}
-                            className="mt-0.5 rounded text-emerald-700 focus:ring-emerald-600"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <span className="font-mono font-bold text-stone-900">{m.codtmv}</span>
-                            <span className="text-stone-600 block truncate">{m.descricao}</span>
-                          </div>
-                        </label>
-                      );
-                    })}
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        placeholder={sec.placeholder}
+                        value={customMovInputs[sec.field]}
+                        onChange={(e) =>
+                          setCustomMovInputs((prev) => ({
+                            ...prev,
+                            [sec.field]: e.target.value,
+                          }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomMovimento(sec.field);
+                          }
+                        }}
+                        className={`px-3 py-2 text-xs border border-stone-200 rounded-xl font-mono focus:outline-none focus:ring-2 max-w-[160px] min-h-[44px] ${sec.ringCls}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddCustomMovimento(sec.field)}
+                        className="px-3.5 py-2 text-xs font-semibold rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 min-h-[44px] active:scale-95 transition-all cursor-pointer"
+                      >
+                        + Adicionar Código
+                      </button>
+                    </div>
+
+                    {filteredCatalog.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+                        {filteredCatalog.map((m) => {
+                          const isChecked = selectedCodes.includes(m.codtmv);
+                          return (
+                            <label
+                              key={`${sec.field}-${m.codtmv}`}
+                              className={`flex items-start space-x-3 p-3 rounded-xl border text-xs cursor-pointer transition-all active:scale-[0.98] min-h-[48px] ${
+                                isChecked
+                                  ? sec.checkedCls
+                                  : 'bg-white border-stone-200 text-stone-700 hover:bg-stone-50'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleMovimento(sec.field, m.codtmv)}
+                                className={`mt-0.5 rounded ${sec.checkboxCls}`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <span className="font-mono font-bold text-stone-900">
+                                  {m.codtmv}
+                                </span>
+                                <span className="text-stone-600 block break-words leading-snug">
+                                  {m.descricao}
+                                </span>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })}
             </div>
           )}
 

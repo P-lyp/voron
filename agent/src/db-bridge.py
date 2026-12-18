@@ -169,10 +169,15 @@ def extract_sql_table_names(sql):
     ignorando usos legítimos de FROM dentro de EXTRACT(... FROM ...), TRIM(... FROM ...) e SUBSTRING(... FROM ...).
     """
     cleaned = strip_sql_literals(sql).upper()
-    # Neutraliza FROM dentro de funções SQL padrão do Firebird
+    # Neutraliza FROM dentro de funções SQL padrão do Firebird (EXTRACT, DATEDIFF, TRIM, SUBSTRING)
     cleaned = re.sub(
         r"\bEXTRACT\s*\(\s*(?:YEAR|MONTH|DAY|WEEKDAY|YEARDAY|HOUR|MINUTE|SECOND|MILLISECOND|WEEK)\s+FROM\b",
         "EXTRACT(PART IN_FUNC",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"\bDATEDIFF\s*\(\s*(?:YEAR|MONTH|WEEK|DAY|HOUR|MINUTE|SECOND|MILLISECOND)\s+FROM\b",
+        "DATEDIFF(PART IN_FUNC",
         cleaned,
     )
     cleaned = re.sub(
@@ -303,9 +308,12 @@ def validate_safe_read_sql(raw_sql, allowed_tables=None, allow_cost_columns=True
     if allow_cost_columns is False:
         cost_patterns = [
             r"\bCUSTOMEDIO\b", r"\bCUSTOUNITARIO\b", r"\bULTPRECOCOMPRA\b",
-            r"\bCUSTOREPOSICAO[AB]?\b", r"\bCUSTOVARIAVEIS\b", r"\bCUSTOFIXO\b",
-            r"\bMARGEMBRUTALUCRO\d*\b", r"\bMARGEMLUCRO(?:FISC|FORNEC)?\b",
-            r"\bMARGEMMINIMA\b", r"\bPONTOEQUILIBRIO\b", r"\bPONTOEQ\b",
+            r"\bCUSTOREPOSICAO[AB]?\b", r"\bCUSTOAQUISICAO\b", r"\bCUSTOVARIAVEIS\b",
+            r"\bTOTALCUSTOVAR\b", r"\bCUSTOFIXO\b", r"\bCUSTOFINANCEIRO\b",
+            r"\bCUSTOESTOCAGEM\b", r"\bMARGEMBRUTALUCRO\d*\b",
+            r"\bMARGEMLUCRO(?:FISC|FORNEC|\d+)?\b", r"\bMARGEMMINIMA\b",
+            r"\bTAXAMARCACAO\d*\b", r"\bINDICECOMERC\d*\b",
+            r"\bPONTOEQUILIBRIO\b", r"\bPONTOEQ\d*\b",
             r"\bPORCACRESCUSTO\b", r"\bULTPRECO\b", r"\bVALORULTCOMPRA\b",
         ]
         for pattern in cost_patterns:
@@ -443,7 +451,8 @@ def handle_tool(tool_name, params):
                 elif st in ("ATIVO", "ATIVOS", "PIPELINE"):
                     where_status = "AND (v.STATUSPEDIDO IS NULL OR v.STATUSPEDIDO IN ('D', 'P'))"
                 else:
-                    where_status = f"AND v.STATUSPEDIDO = '{st}'"
+                    where_status = "AND v.STATUSPEDIDO = ?"
+                    sql_params.append(st)
 
             if where_status:
                 sql = f"""
@@ -457,11 +466,11 @@ def handle_tool(tool_name, params):
                         COUNT(v.IDMOV) AS TOTAL_EMITIDOS,
                         COALESCE(SUM(v.VALORLIQUIDO), 0) AS VALOR_EMITIDO
                     FROM TMOV v
-                    WHERE v.STATUS <> 'C'
+                    WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
                       AND v.DATACANCELAMENTOMOV IS NULL
-                      {where_status}
                       {where_tmv}
                       {where_date}
+                      {where_status}
                 """
             else:
                 # Por padrão para orçamentos: TOTAL_VENDAS e FATURAMENTO_TOTAL refletem o pipeline em aberto (D e P)
@@ -476,7 +485,7 @@ def handle_tool(tool_name, params):
                         COUNT(v.IDMOV) AS TOTAL_EMITIDOS,
                         COALESCE(SUM(v.VALORLIQUIDO), 0) AS VALOR_EMITIDO
                     FROM TMOV v
-                    WHERE v.STATUS <> 'C'
+                    WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
                       AND v.DATACANCELAMENTOMOV IS NULL
                       {where_tmv}
                       {where_date}
@@ -486,12 +495,12 @@ def handle_tool(tool_name, params):
                 SELECT 
                     COUNT(v.IDMOV) AS TOTAL_VENDAS,
                     COALESCE(SUM(v.VALORBRUTO), 0) AS FATURAMENTO_BRUTO,
-                    COALESCE(SUM(COALESCE(v.VALORDESC, 0)), 0) AS TOTAL_DESCONTOS,
+                    COALESCE(SUM(COALESCE(v.VALORDESC, 0) + COALESCE(v.VALORDESCSERV, 0)), 0) AS TOTAL_DESCONTOS,
                     COALESCE(SUM(v.VALORLIQUIDO), 0) AS FATURAMENTO_TOTAL,
                     COALESCE(SUM(v.VALORLIQUIDO), 0) AS FATURAMENTO_LIQUIDO,
                     COALESCE(AVG(v.VALORLIQUIDO), 0) AS TICKET_MEDIO
                 FROM TMOV v
-                WHERE v.STATUS <> 'C'
+                WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
                   AND v.DATACANCELAMENTOMOV IS NULL
                   {where_tmv}
                   {where_date}
@@ -539,12 +548,12 @@ def handle_tool(tool_name, params):
                 EXTRACT(MONTH FROM v.DATAEMISSAO) AS MES,
                 COUNT(v.IDMOV) AS TOTAL_VENDAS,
                 COALESCE(SUM(v.VALORBRUTO), 0) AS VALOR_BRUTO,
-                COALESCE(SUM(COALESCE(v.VALORDESC, 0)), 0) AS TOTAL_DESCONTOS,
+                COALESCE(SUM(COALESCE(v.VALORDESC, 0) + COALESCE(v.VALORDESCSERV, 0)), 0) AS TOTAL_DESCONTOS,
                 COALESCE(SUM(v.VALORLIQUIDO), 0) AS FATURAMENTO_LIQUIDO,
                 COALESCE(SUM(v.VALORLIQUIDO), 0) AS FATURAMENTO_TOTAL,
                 COALESCE(AVG(v.VALORLIQUIDO), 0) AS TICKET_MEDIO
             FROM TMOV v
-            WHERE v.STATUS <> 'C'
+            WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
               AND v.DATACANCELAMENTOMOV IS NULL
               {where_tmv}
               {where_date}
@@ -588,23 +597,35 @@ def handle_tool(tool_name, params):
             where_date = "AND v.DATAEMISSAO <= ?"
             sql_params.append(data_fim)
 
-        # Relacionamento estrito: TMOVITENS i vinculado à TMOV v através do campo IDMOV
+        # Relacionamento estrito: TMOVITENS i vinculado à TMOV v por (IDMOV, CODEMPRESA).
+        # Nome oficial do produto no TGA é TPRODUTO.NOMEFANTASIA (p.DESCRICAO é BLOB de ficha técnica/aplicações).
+        # Receita líquida oficial do item abate descontos/rateios e soma despesas/frete/seguro rateados.
         sql = f"""
             SELECT FIRST {limite}
                 i.CODPRD,
-                COALESCE(p.DESCRICAO, p.NOMEFANTASIA, i.DESCRICAO, 'Produto ' || i.CODPRD) AS DESCRICAO,
+                COALESCE(NULLIF(TRIM(p.NOMEFANTASIA), ''), NULLIF(TRIM(i.DESCRICAO), ''), 'Produto ' || i.CODPRD) AS DESCRICAO,
                 COALESCE(i.CODUND, p.UNIDADE, 'UN') AS UNIDADE,
                 SUM(i.QUANTIDADE) AS QTD_TOTAL,
-                SUM(i.VALORTOTALITEM) AS VALOR_TOTAL
+                SUM(
+                    i.VALORTOTALITEM
+                    - COALESCE(i.VALORDESC, 0)
+                    - COALESCE(i.RATEIODESC, 0)
+                    - COALESCE(i.RATEIODESCSERV, 0)
+                    + COALESCE(i.VALORDESP, 0)
+                    + COALESCE(i.RATEIODESP, 0)
+                    + COALESCE(i.RATEIOSEGURO, 0)
+                    + COALESCE(i.RATEIOFRETE, 0)
+                ) AS VALOR_TOTAL,
+                SUM(i.VALORTOTALITEM) AS VALOR_BRUTO
             FROM TMOVITENS i
-            JOIN TMOV v ON v.IDMOV = i.IDMOV
-            LEFT JOIN TPRODUTO p ON p.CODPRD = i.CODPRD
-            WHERE v.STATUS <> 'C'
+            JOIN TMOV v ON v.IDMOV = i.IDMOV AND v.CODEMPRESA = i.CODEMPRESA
+            LEFT JOIN TPRODUTO p ON p.CODPRD = i.CODPRD AND p.CODEMPRESA = i.CODEMPRESA
+            WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
               AND v.DATACANCELAMENTOMOV IS NULL
               {where_tmv}
               {where_date}
-            GROUP BY i.CODPRD, p.DESCRICAO, p.NOMEFANTASIA, i.DESCRICAO, i.CODUND, p.UNIDADE
-            ORDER BY VALOR_TOTAL DESC
+            GROUP BY 1, 2, 3
+            ORDER BY 5 DESC
         """
         rows = execute_query(sql, sql_params if sql_params else None)
         return rows
@@ -631,18 +652,18 @@ def handle_tool(tool_name, params):
         sql = f"""
             SELECT FIRST {limite}
                 c.CODCFO,
-                COALESCE(c.NOMEFANTASIA, c.NOME, 'Cliente sem nome') AS NOME_CLIENTE,
+                COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME, 'Cliente sem nome') AS NOME_CLIENTE,
                 c.CIDADE,
                 COUNT(v.IDMOV) AS TOTAL_COMPRAS,
                 SUM(v.VALORLIQUIDO) AS VALOR_TOTAL
             FROM TMOV v
-            JOIN FCFO c ON c.CODCFO = v.CODCFO
-            WHERE v.STATUS <> 'C'
+            JOIN FCFO c ON c.CODCFO = v.CODCFO AND c.CODEMPRESA = v.CODEMPRESA
+            WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
               AND v.DATACANCELAMENTOMOV IS NULL
               {where_tmv}
               {where_date}
-            GROUP BY c.CODCFO, c.NOMEFANTASIA, c.NOME, c.CIDADE
-            ORDER BY VALOR_TOTAL DESC
+            GROUP BY 1, 2, 3
+            ORDER BY 5 DESC
         """
         return execute_query(sql, sql_params if sql_params else None)
 
@@ -654,8 +675,11 @@ def handle_tool(tool_name, params):
             limite = 500
         data_inicio, data_fim = resolve_period_dates(params)
         codigos_tmv = resolve_codigos_tmv(params)
+        tipo_operacao = str(params.get("tipoOperacao", "venda")).lower().strip()
+        is_orcamento = tipo_operacao in ("orcamento", "orcamentos", "cotacao")
         vendedor_id = params.get("vendedorId")
         status_pedido = params.get("statusPedido")
+        ordenar_por = str(params.get("ordenarPor", "data") or "data").lower().strip()
         busca = str(params.get("busca", "")).strip()
 
         where_tmv = f"AND v.CODTMV IN ({', '.join(['?'] * len(codigos_tmv))})"
@@ -672,9 +696,14 @@ def handle_tool(tool_name, params):
         elif data_inicio:
             where_date = "AND v.DATAEMISSAO = ?"
             sql_params.append(data_inicio)
+        elif data_fim:
+            where_date = "AND v.DATAEMISSAO <= ?"
+            sql_params.append(data_fim)
 
+        # No ERP TGA, STATUSPEDIDO ('D'/'P'/'A') controla apenas o atendimento de orçamentos/propostas.
+        # Vendas efetivas (ex.: 2.2.03) podem permanecer com STATUSPEDIDO = 'D' mesmo já quitadas (STATUS = 'Q').
         where_status = ""
-        if status_pedido:
+        if is_orcamento and status_pedido:
             st = str(status_pedido).upper().strip()
             if st in ("A", "FATURADO", "FATURADOS", "CONCLUIDO"):
                 where_status = "AND v.STATUSPEDIDO = 'A'"
@@ -687,13 +716,38 @@ def handle_tool(tool_name, params):
             elif st in ("ATIVO", "ATIVOS", "PIPELINE"):
                 where_status = "AND (v.STATUSPEDIDO IS NULL OR v.STATUSPEDIDO IN ('D', 'P'))"
             else:
-                where_status = f"AND v.STATUSPEDIDO = '{st}'"
+                where_status = "AND v.STATUSPEDIDO = ?"
+                sql_params.append(st)
 
         where_busca = ""
         if busca:
             where_busca = "AND (v.NUMEROMOV STARTING WITH ? OR UPPER(c.NOMEFANTASIA) LIKE UPPER(?) OR UPPER(c.NOME) LIKE UPPER(?))"
             like_busca = f"%{busca}%"
             sql_params.extend([busca, like_busca, like_busca])
+
+        if is_orcamento:
+            status_desc_expr = """CASE
+                    WHEN v.STATUSPEDIDO = 'A' THEN 'Faturado'
+                    WHEN v.STATUSPEDIDO = 'P' THEN 'Parcial'
+                    WHEN v.STATUSPEDIDO = 'D' THEN 'Em Aberto'
+                    ELSE 'Sem Status'
+                END"""
+        else:
+            status_desc_expr = """CASE
+                    WHEN v.STATUS = 'Q' THEN 'Quitado'
+                    WHEN v.STATUS = 'F' THEN 'Faturado'
+                    WHEN v.STATUS = 'P' THEN 'Parc. Quitado'
+                    WHEN v.STATUS = 'R' THEN 'Refaturado'
+                    WHEN v.STATUS = 'A' THEN 'A Faturar'
+                    ELSE 'Faturado'
+                END"""
+
+        if ordenar_por in ("valor", "maior_valor", "valor_desc", "faturamento", "ranking", "maiores"):
+            order_clause = "ORDER BY v.VALORLIQUIDO DESC, v.DATAEMISSAO DESC, v.IDMOV DESC"
+        elif ordenar_por in ("menor_valor", "valor_asc", "menores"):
+            order_clause = "ORDER BY v.VALORLIQUIDO ASC, v.DATAEMISSAO DESC, v.IDMOV DESC"
+        else:
+            order_clause = "ORDER BY v.DATAEMISSAO DESC, v.IDMOV DESC"
 
         sql = f"""
             SELECT FIRST {limite}
@@ -704,26 +758,21 @@ def handle_tool(tool_name, params):
                 v.DATAEMISSAO,
                 v.VALORLIQUIDO,
                 v.STATUSPEDIDO,
-                CASE 
-                    WHEN v.STATUSPEDIDO = 'A' THEN 'Faturado'
-                    WHEN v.STATUSPEDIDO = 'P' THEN 'Parcial'
-                    WHEN v.STATUSPEDIDO = 'D' THEN 'Em Aberto'
-                    ELSE 'Sem Status'
-                END AS DESCRICAO_STATUS_PEDIDO,
+                TRIM({status_desc_expr}) AS DESCRICAO_STATUS_PEDIDO,
                 v.STATUS,
-                COALESCE(c.NOMEFANTASIA, c.NOME, 'Cliente sem nome') AS NOME_CLIENTE,
+                COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME, 'Cliente sem nome') AS NOME_CLIENTE,
                 c.CODCFO,
                 v.CODVEN1 AS VENDEDOR
             FROM TMOV v
-            LEFT JOIN TTIPOMOV tm ON tm.CODTIPOMOV = v.CODTMV
-            LEFT JOIN FCFO c ON c.CODCFO = v.CODCFO
-            WHERE v.STATUS <> 'C'
+            LEFT JOIN TTIPOMOV tm ON tm.CODTIPOMOV = v.CODTMV AND tm.CODEMPRESA = v.CODEMPRESA
+            LEFT JOIN FCFO c ON c.CODCFO = v.CODCFO AND c.CODEMPRESA = v.CODEMPRESA
+            WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
               AND v.DATACANCELAMENTOMOV IS NULL
               {where_tmv}
               {where_date}
               {where_status}
               {where_busca}
-            ORDER BY v.DATAEMISSAO DESC, v.IDMOV DESC
+            {order_clause}
         """
         return execute_query(sql, sql_params if sql_params else None)
 
@@ -755,14 +804,20 @@ def handle_tool(tool_name, params):
         conditions.append("(f.INATIVO = 'F' OR f.INATIVO IS NULL)")
         conditions.append("COALESCE(f.DESCONTADO, 'F') = 'F'")
 
-        # Regra de negócio: TIPODOC <> 'PRE' (campo CODTDO no Firebird)
+        # Em títulos abertos padrão (sem status explícito diferente de 'A'), excluir títulos com cheque vinculado
+        if apenas_pendentes and (not status or str(status).upper().strip() == 'A'):
+            conditions.append("(f.NUMEROCHEQUE IS NULL OR TRIM(f.NUMEROCHEQUE) = '')")
+
+        # Regra oficial TGA: excluir Previsões ('P') e Vale Compra ('V') via FTIPODOC.CLASSIFICACAO
+        # (cobre 'PRE', 'PRV' e qualquer código customizado pelo cliente)
         if excluir_previsao:
-            conditions.append("(f.CODTDO <> 'PRE' OR f.CODTDO IS NULL)")
+            conditions.append("COALESCE(TRIM(td.CLASSIFICACAO), '') NOT IN ('P', 'V')")
+            conditions.append("(f.CODTDO IS NULL OR UPPER(TRIM(f.CODTDO)) NOT IN ('PRE', 'PRV'))")
 
         # Tipos de documento permitidos (ex: DP, BO, CH)
         if isinstance(tipos_doc, list) and len(tipos_doc) > 0:
             placeholders = ", ".join(["?"] * len(tipos_doc))
-            conditions.append(f"f.CODTDO IN ({placeholders})")
+            conditions.append(f"UPPER(TRIM(f.CODTDO)) IN ({placeholders})")
             sql_params.extend([str(td).strip().upper() for td in tipos_doc])
 
         # Regra de negócio: TIPO = 'P' (Pagar) e 'R' (Receber)
@@ -794,6 +849,7 @@ def handle_tool(tool_name, params):
                     COALESCE(SUM(f.VALORORIGINAL), 0) AS VALORORIGINAL,
                     COALESCE(SUM(f.VALORORIGINAL), 0) AS TOTAL_ORIGINAL
                 FROM FLAN f
+                LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
                 {where_clause}
                 GROUP BY f.PAGREC
             """
@@ -808,7 +864,7 @@ def handle_tool(tool_name, params):
                 SELECT FIRST {limite}
                     f.IDLAN,
                     f.PAGREC AS TIPO,
-                    COALESCE(c.NOMEFANTASIA, c.NOME, f.HISTORICO, 'Diversos') AS NOMECFO,
+                    COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME, f.HISTORICO, 'Diversos') AS NOMECFO,
                     f.DATAVENCIMENTO,
                     f.VALORORIGINAL,
                     f.VALORORIGINAL AS TOTAL_ORIGINAL,
@@ -816,7 +872,8 @@ def handle_tool(tool_name, params):
                     COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL) AS TOTAL_ABERTO,
                     f.STATUSLAN
                 FROM FLAN f
-                LEFT JOIN FCFO c ON c.CODCFO = f.CODCFO
+                LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
+                LEFT JOIN FCFO c ON c.CODCFO = f.CODCFO AND c.CODEMPRESA = f.CODEMPRESA
                 {where_clause}
                 ORDER BY f.DATAVENCIMENTO ASC, f.VALORORIGINAL DESC
             """
@@ -824,12 +881,19 @@ def handle_tool(tool_name, params):
 
     elif tool_name == "consultar_tipos_movimento_erp":
         # No Firebird do ERP TGA a tabela TTIPOMOV possui CODTIPOMOV, NOME e INATIVO
+        # Retorna compras (1.2), devoluções de compra (1.3), orçamentos (2.1), vendas (2.2) e devoluções de venda (2.3)
         sql = """
             SELECT 
                 tm.CODTIPOMOV AS CODTMV, 
                 COALESCE(tm.NOME, 'Sem Descricao') AS DESCRICAO
             FROM TTIPOMOV tm
-            WHERE (tm.CODTIPOMOV STARTING WITH '2.1' OR tm.CODTIPOMOV STARTING WITH '2.2')
+            WHERE (
+                tm.CODTIPOMOV STARTING WITH '1.2'
+                OR tm.CODTIPOMOV STARTING WITH '1.3'
+                OR tm.CODTIPOMOV STARTING WITH '2.1'
+                OR tm.CODTIPOMOV STARTING WITH '2.2'
+                OR tm.CODTIPOMOV STARTING WITH '2.3'
+            )
               AND (tm.INATIVO IS NULL OR tm.INATIVO <> 'T')
             ORDER BY tm.CODTIPOMOV ASC
         """
@@ -837,28 +901,37 @@ def handle_tool(tool_name, params):
 
     elif tool_name == "consultar_vendedores_erp":
         # Tabela TVENDEDOR no ERP TGA usa CODVEN, NOME e INATIVO
+        busca = str(params.get("busca", "") or "").strip()
         try:
-            sql = """
+            where_extra = ""
+            sql_params = None
+            if busca:
+                where_extra = " AND (UPPER(v.NOME) CONTAINING UPPER(?) OR TRIM(v.CODVEN) = ?)"
+                sql_params = [busca, busca]
+            sql = f"""
                 SELECT 
-                    v.CODVEN, 
-                    COALESCE(v.NOME, 'Vendedor ' || v.CODVEN) AS NOME 
+                    TRIM(v.CODVEN) AS CODVEN, 
+                    TRIM(COALESCE(v.NOME, 'Vendedor ' || v.CODVEN)) AS NOME 
                 FROM TVENDEDOR v 
                 WHERE (v.INATIVO IS NULL OR v.INATIVO <> 'T')
+                {where_extra}
                 ORDER BY v.NOME ASC
             """
-            res = execute_query(sql)
-            if res.get("success") and len(res.get("data", [])) > 0:
+            res = execute_query(sql, sql_params)
+            if res.get("success") and (len(res.get("data", [])) > 0 or bool(busca)):
                 return res
         except Exception:
             pass
+        if busca:
+            return {"success": True, "data": [], "executionTimeMs": 0}
         # Fallback para distintos vendedores registrados em TMOV
         sql = """
             SELECT DISTINCT 
-                v.CODVEN1 AS CODVEN, 
-                'Vendedor ' || v.CODVEN1 AS NOME 
+                TRIM(v.CODVEN1) AS CODVEN, 
+                'Vendedor ' || TRIM(v.CODVEN1) AS NOME 
             FROM TMOV v 
             WHERE v.CODVEN1 IS NOT NULL AND v.CODVEN1 <> ''
-            ORDER BY v.CODVEN1 ASC
+            ORDER BY 1 ASC
         """
         return execute_query(sql)
 
@@ -908,6 +981,11 @@ def handle_tool(tool_name, params):
         cod_forma_filtro = params.get("codForma")
         cod_caixa_filtro = params.get("codCaixa")
         tipo_operacao = str(params.get("tipoOperacao") or "todos").strip().lower()
+        excluir_transferencias_raw = params.get("excluirTransferencias", False)
+        if isinstance(excluir_transferencias_raw, str):
+            excluir_transferencias = excluir_transferencias_raw.lower() in ("true", "1", "s", "sim")
+        else:
+            excluir_transferencias = bool(excluir_transferencias_raw)
 
         # Consulta na tabela FEXTRATO (entradas 'D', saídas 'S' e transferências 'T' no caixa)
         # IMPORTANTE (validado contra relatório oficial TGA): NÃO filtrar DATAESTORNO IS NULL,
@@ -921,7 +999,10 @@ def handle_tool(tool_name, params):
         if tipo_operacao in ("entradas", "entrada", "recebimentos", "recebimento", "d"):
             conditions.append("TRIM(E.TIPO) = 'D' AND E.VALOR >= 0")
         elif tipo_operacao in ("saidas", "saida", "pagamentos", "pagamento", "s"):
-            conditions.append("(TRIM(E.TIPO) <> 'D' OR E.VALOR < 0)")
+            conditions.append("((TRIM(E.TIPO) = 'S') OR (TRIM(E.TIPO) <> 'D' AND TRIM(E.TIPO) <> 'T' AND E.VALOR < 0) OR (COALESCE(E.ETAXACARTAO, 'F') = 'T' AND E.VALOR < 0))")
+
+        if excluir_transferencias:
+            conditions.append("TRIM(COALESCE(E.TIPO, '')) <> 'T'")
 
         if cod_caixa_filtro and str(cod_caixa_filtro).strip():
             conditions.append("TRIM(E.CODCAIXA) = ?")
@@ -1031,14 +1112,15 @@ def handle_tool(tool_name, params):
 
         or_clauses = [
             "p.CODPRD STARTING WITH ?",
-            "p.CODBARRAS = ?",
+            "TRIM(p.CODBARRAS) = ?",
+            "UPPER(COALESCE(p.NUMNOFABRIC, '')) CONTAINING UPPER(?)",
             "UPPER(p.NOMEFANTASIA) LIKE UPPER(?)",
             "p.DESCRICAO CONTAINING ?"
         ]
         like_term = f"%{termo}%"
-        sql_params.extend([termo, termo, like_term, termo])
+        sql_params.extend([termo, termo, termo, like_term, termo])
 
-        if termo.isdigit():
+        if termo.isdigit() and len(termo) <= 10 and int(termo) <= 2147483647:
             or_clauses.append("p.CODIGOREDUZIDO = ?")
             sql_params.append(int(termo))
 
@@ -1048,7 +1130,7 @@ def handle_tool(tool_name, params):
         sql = f"""
             SELECT FIRST {limite}
                 p.CODPRD AS CODIGO,
-                COALESCE(p.NOMEFANTASIA, p.DESCRICAO, 'Produto ' || p.CODPRD) AS NOME,
+                COALESCE(NULLIF(TRIM(p.NOMEFANTASIA), ''), CAST(SUBSTRING(p.DESCRICAO FROM 1 FOR 120) AS VARCHAR(120)), 'Produto ' || p.CODPRD) AS NOME,
                 COALESCE(p.UNIDADE, 'UN') AS UNIDADE,
                 COALESCE(p.PRECO1, 0) AS PRECO1,
                 COALESCE(p.PRECO2, 0) AS PRECO2,
@@ -1057,7 +1139,7 @@ def handle_tool(tool_name, params):
                 p.CODBARRAS AS CODIGO_BARRAS
             FROM TPRODUTO p
             {where_clause}
-            ORDER BY COALESCE(p.NOMEFANTASIA, p.DESCRICAO) ASC
+            ORDER BY 2 ASC
         """
         return execute_query(sql, sql_params if sql_params else None)
 
@@ -1114,7 +1196,7 @@ def handle_tool(tool_name, params):
             SELECT FIRST {limite}
                 c.CODCFO,
                 COALESCE(c.NOME, 'Cliente sem Nome') AS NOME,
-                COALESCE(c.NOMEFANTASIA, c.NOME) AS NOMEFANTASIA,
+                COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME) AS NOMEFANTASIA,
                 c.CGCCFO,
                 c.TELEFONE,
                 c.CIDADE,
@@ -1403,7 +1485,7 @@ def handle_tool(tool_name, params):
                 SELECT FIRST 1
                     c.CODCFO,
                     COALESCE(c.NOME, 'Cliente sem Nome') AS NOME,
-                    COALESCE(c.NOMEFANTASIA, c.NOME) AS NOMEFANTASIA,
+                    COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME) AS NOMEFANTASIA,
                     c.CGCCFO,
                     c.TELEFONE,
                     c.CIDADE,
@@ -1429,10 +1511,10 @@ def handle_tool(tool_name, params):
                 cli_params.append(busca)
             escaped_busca = busca.replace("'", "''")
             cli_sql = f"""
-                SELECT FIRST 1
+                SELECT FIRST 8
                     c.CODCFO,
                     COALESCE(c.NOME, 'Cliente sem Nome') AS NOME,
-                    COALESCE(c.NOMEFANTASIA, c.NOME) AS NOMEFANTASIA,
+                    COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME) AS NOMEFANTASIA,
                     c.CGCCFO,
                     c.TELEFONE,
                     c.CIDADE,
@@ -1462,7 +1544,67 @@ def handle_tool(tool_name, params):
                 "executionTimeMs": int((time.time() - start_time) * 1000)
             }
 
+        incluir_financeiro = params.get("incluirFinanceiro", True)
+        digits_busca = re.sub(r'\D', '', busca)
+        is_exact_match = bool(codcfo) or any(
+            str(r.get("CODCFO") or "").strip().upper() == busca.upper()
+            or (len(digits_busca) >= 11 and re.sub(r'\D', '', str(r.get("CGCCFO") or "")) == digits_busca)
+            for r in cli_rows
+        )
+
+        homonimos_info = []
         cliente = cli_rows[0]
+        if len(cli_rows) > 1 and not is_exact_match:
+            candidate_codes = [str(r.get("CODCFO") or "").strip() for r in cli_rows if r.get("CODCFO")]
+            fin_by_cfo = {}
+            if incluir_financeiro and candidate_codes:
+                placeholders = ", ".join(["?"] * len(candidate_codes))
+                batch_fin_res = execute_query(
+                    f"""
+                    SELECT
+                        TRIM(f.CODCFO) AS CODCFO,
+                        COUNT(f.IDLAN) AS TITULOS_ABERTOS,
+                        COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS VALOR_EM_ABERTO,
+                        COUNT(CASE WHEN f.DATAVENCIMENTO < CURRENT_DATE THEN 1 ELSE NULL END) AS TITULOS_VENCIDOS,
+                        COALESCE(SUM(CASE WHEN f.DATAVENCIMENTO < CURRENT_DATE THEN COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL) ELSE 0 END), 0) AS VALOR_VENCIDO
+                    FROM FLAN f
+                    LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
+                    WHERE TRIM(f.CODCFO) IN ({placeholders})
+                      AND f.PAGREC = 'R'
+                      AND f.STATUSLAN = 'A'
+                      AND (f.INATIVO = 'F' OR f.INATIVO IS NULL)
+                      AND COALESCE(f.DESCONTADO, 'F') = 'F'
+                      AND (f.NUMEROCHEQUE IS NULL OR TRIM(f.NUMEROCHEQUE) = '')
+                      AND COALESCE(TRIM(td.CLASSIFICACAO), '') NOT IN ('P', 'V', 'A', 'D')
+                      AND (f.CODTDO IS NULL OR UPPER(TRIM(f.CODTDO)) NOT IN ('PRE', 'PRV'))
+                    GROUP BY 1
+                    """,
+                    candidate_codes
+                )
+                if batch_fin_res.get("success"):
+                    for frow in batch_fin_res.get("data") or []:
+                        fin_by_cfo[str(frow.get("CODCFO") or "").strip()] = frow
+
+            best_val = -1.0
+            for r in cli_rows:
+                cc = str(r.get("CODCFO") or "").strip()
+                finfo = fin_by_cfo.get(cc, {})
+                val_ab = float(finfo.get("VALOR_EM_ABERTO") or 0)
+                item_info = {
+                    "CODCFO": cc,
+                    "NOME": str(r.get("NOMEFANTASIA") or r.get("NOME") or "").strip(),
+                    "CIDADE": str(r.get("CIDADE") or "").strip() or None,
+                    "UF": str(r.get("UF") or "").strip() or None,
+                }
+                if incluir_financeiro:
+                    item_info["TITULOS_ABERTOS"] = int(finfo.get("TITULOS_ABERTOS") or 0)
+                    item_info["VALOR_EM_ABERTO"] = val_ab
+                    item_info["VALOR_VENCIDO"] = float(finfo.get("VALOR_VENCIDO") or 0)
+                    if val_ab > 0 and val_ab > best_val:
+                        best_val = val_ab
+                        cliente = r
+                homonimos_info.append(item_info)
+
         target_codcfo = str(cliente.get("CODCFO") or "").strip()
 
         # 2. Resumo de compras e últimas vendas do cliente em TMOV
@@ -1482,7 +1624,7 @@ def handle_tool(tool_name, params):
                 MIN(v.DATAEMISSAO) AS PRIMEIRA_COMPRA
             FROM TMOV v
             WHERE v.CODCFO = ?
-              AND v.STATUS <> 'C'
+              AND (v.STATUS IS NULL OR v.STATUS <> 'C')
               AND v.DATACANCELAMENTOMOV IS NULL
               {where_tmv}
             """,
@@ -1499,7 +1641,7 @@ def handle_tool(tool_name, params):
                 v.CODVEN1 AS VENDEDOR
             FROM TMOV v
             WHERE v.CODCFO = ?
-              AND v.STATUS <> 'C'
+              AND (v.STATUS IS NULL OR v.STATUS <> 'C')
               AND v.DATACANCELAMENTOMOV IS NULL
               {where_tmv}
             ORDER BY v.DATAEMISSAO DESC, v.IDMOV DESC
@@ -1507,7 +1649,7 @@ def handle_tool(tool_name, params):
             venda_params
         )
 
-        # 3. Títulos em aberto e vencidos em FLAN (somente se permitido; filtrado pelo caller se necessário)
+        # 3. Títulos em aberto e vencidos em FLAN (filtros oficiais TGA via FTIPODOC.CLASSIFICACAO)
         fin_res = execute_query(
             """
             SELECT
@@ -1516,10 +1658,15 @@ def handle_tool(tool_name, params):
                 COUNT(CASE WHEN f.DATAVENCIMENTO < CURRENT_DATE THEN 1 ELSE NULL END) AS TITULOS_VENCIDOS,
                 COALESCE(SUM(CASE WHEN f.DATAVENCIMENTO < CURRENT_DATE THEN COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL) ELSE 0 END), 0) AS VALOR_VENCIDO
             FROM FLAN f
+            LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
             WHERE f.CODCFO = ?
               AND f.PAGREC = 'R'
               AND f.STATUSLAN = 'A'
-              AND (f.CODTDO <> 'PRE' OR f.CODTDO IS NULL)
+              AND (f.INATIVO = 'F' OR f.INATIVO IS NULL)
+              AND COALESCE(f.DESCONTADO, 'F') = 'F'
+              AND (f.NUMEROCHEQUE IS NULL OR TRIM(f.NUMEROCHEQUE) = '')
+              AND COALESCE(TRIM(td.CLASSIFICACAO), '') NOT IN ('P', 'V', 'A', 'D')
+              AND (f.CODTDO IS NULL OR UPPER(TRIM(f.CODTDO)) NOT IN ('PRE', 'PRV'))
             """,
             [target_codcfo]
         )
@@ -1528,7 +1675,6 @@ def handle_tool(tool_name, params):
         fin = (fin_res.get("data") or [{}])[0] if fin_res.get("success") else {}
         ultimas = ultimas_res.get("data") or [] if ultimas_res.get("success") else []
 
-        incluir_financeiro = params.get("incluirFinanceiro", True)
         payload = {
             "CODCFO": target_codcfo,
             "NOME": str(cliente.get("NOME") or "").strip(),
@@ -1550,6 +1696,9 @@ def handle_tool(tool_name, params):
             payload["VALOR_EM_ABERTO"] = float(fin.get("VALOR_EM_ABERTO") or 0)
             payload["TITULOS_VENCIDOS"] = int(fin.get("TITULOS_VENCIDOS") or 0)
             payload["VALOR_VENCIDO"] = float(fin.get("VALOR_VENCIDO") or 0)
+        if len(homonimos_info) > 1:
+            payload["TOTAL_CLIENTES_CORRESPONDENTES"] = len(homonimos_info)
+            payload["CLIENTES_HOMONIMOS"] = homonimos_info
 
         return {
             "success": True,
@@ -1560,6 +1709,8 @@ def handle_tool(tool_name, params):
     elif tool_name == "consultar_posicao_estoque":
         modo = str(params.get("modo", "resumo") or "resumo").strip().lower()
         tabela_saldo = str(params.get("tabelaSaldo", "saldo1") or "saldo1").strip().lower()
+        raw_tabela_preco = str(params.get("tabelaPreco", "PRECO1") or "PRECO1").strip().upper()
+        col_preco = raw_tabela_preco if raw_tabela_preco in ("PRECO1", "PRECO2", "PRECO3", "PRECO4", "PRECO5") else "PRECO1"
         busca = str(params.get("busca", "") or "").strip()
         limite = int(params.get("limite", 15))
         if limite > 50:
@@ -1594,25 +1745,25 @@ def handle_tool(tool_name, params):
                     SUM(CASE WHEN {saldo_expr} > 0 THEN 1 ELSE 0 END) AS PRODUTOS_COM_ESTOQUE,
                     SUM(CASE WHEN {saldo_expr} = 0 THEN 1 ELSE 0 END) AS PRODUTOS_ZERADOS,
                     SUM(CASE WHEN {saldo_expr} < 0 THEN 1 ELSE 0 END) AS PRODUTOS_NEGATIVOS,
-                    COALESCE(SUM(CASE WHEN {saldo_expr} > 0 THEN {saldo_expr} * COALESCE(p.PRECO1, 0) ELSE 0 END), 0) AS VALOR_ESTOQUE_VENDA
+                    COALESCE(SUM(CASE WHEN {saldo_expr} > 0 THEN {saldo_expr} * COALESCE(p.{col_preco}, 0) ELSE 0 END), 0) AS VALOR_ESTOQUE_VENDA
                 FROM TPRODUTO p
                 {where_clause}
             """
             return execute_query(sql, sql_params if sql_params else None)
 
-        order_by = "COALESCE(p.NOMEFANTASIA, p.DESCRICAO) ASC"
+        order_by = "2 ASC"
         if modo == "negativo":
             conditions.append(f"{saldo_expr} < 0")
             order_by = f"{saldo_expr} ASC"
         elif modo == "zerado":
             conditions.append(f"{saldo_expr} <= 0")
-            order_by = f"{saldo_expr} ASC, COALESCE(p.NOMEFANTASIA, p.DESCRICAO) ASC"
+            order_by = f"{saldo_expr} ASC, 2 ASC"
         elif modo == "critico":
             conditions.append(f"{saldo_expr} > 0 AND {saldo_expr} <= 5")
             order_by = f"{saldo_expr} ASC"
         elif modo == "valorizacao":
             conditions.append(f"{saldo_expr} > 0")
-            order_by = f"({saldo_expr} * COALESCE(p.PRECO1, 0)) DESC"
+            order_by = f"({saldo_expr} * COALESCE(p.{col_preco}, 0)) DESC"
         elif modo == "maior_saldo":
             conditions.append(f"{saldo_expr} > 0")
             order_by = f"{saldo_expr} DESC"
@@ -1621,14 +1772,14 @@ def handle_tool(tool_name, params):
         sql = f"""
             SELECT FIRST {limite}
                 p.CODPRD AS CODIGO,
-                COALESCE(p.NOMEFANTASIA, p.DESCRICAO, 'Produto ' || p.CODPRD) AS NOME,
+                COALESCE(NULLIF(TRIM(p.NOMEFANTASIA), ''), CAST(SUBSTRING(p.DESCRICAO FROM 1 FOR 120) AS VARCHAR(120)), 'Produto ' || p.CODPRD) AS NOME,
                 COALESCE(p.UNIDADE, 'UN') AS UNIDADE,
                 COALESCE(p.PRECO1, 0) AS PRECO1,
                 COALESCE(p.PRECO2, 0) AS PRECO2,
                 COALESCE((SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0) AS SALDO_FISICO,
                 COALESCE((SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0) AS SALDO_FISCAL,
                 p.CODBARRAS AS CODIGO_BARRAS,
-                CASE WHEN {saldo_expr} > 0 THEN {saldo_expr} * COALESCE(p.PRECO1, 0) ELSE 0 END AS VALOR_ESTOQUE
+                CASE WHEN {saldo_expr} > 0 THEN {saldo_expr} * COALESCE(p.{col_preco}, 0) ELSE 0 END AS VALOR_ESTOQUE
             FROM TPRODUTO p
             {where_clause}
             ORDER BY {order_by}

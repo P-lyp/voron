@@ -1,13 +1,22 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { ArrowUp, ArrowUpRight, Mic, MicOff, Sparkles, Square, Zap } from 'lucide-react';
-import { ChatMessageDTO, CopilotMode, UserRole } from '@ai-db/shared';
+import { ArrowUp, ArrowUpRight, LayoutGrid, Mic, MicOff, Sparkles, Square, Zap } from 'lucide-react';
+import { ChatMessageDTO, CopilotMode, RolePermissions, UserRole } from '@ai-db/shared';
 import { streamChatMessage } from '../services/api.js';
 import { VoronLogo } from '../components/VoronLogo.js';
 import { ChatMessageBubble } from '../components/chat/ChatMessageBubble.js';
+import {
+  AdvancedAnalysesCatalog,
+  AdvancedAnalysesSheet,
+  getAuthorizedAnalysisPresets,
+} from '../components/chat/AdvancedAnalysesSheet.js';
 import { triggerHaptic } from '../utils/haptics.js';
+import { formatMessageForHistory } from '../utils/chatBlocks.js';
+import { isDemoMode } from '../demo/demoMode.js';
 
 const STORAGE_KEY = 'ai_db_copilot_messages_v2';
 const SUGGESTIONS_KEY = 'ai_db_copilot_suggestions_v2';
+const DEMO_STORAGE_KEY = 'ai_db_demo_copilot_messages_v1';
+const DEMO_SUGGESTIONS_KEY = 'ai_db_demo_copilot_suggestions_v1';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -31,6 +40,8 @@ interface CopilotScreenProps {
   companyName?: string;
   userName?: string;
   userRole?: UserRole;
+  rolePermissions?: RolePermissions;
+  canSeeCaixa?: boolean;
   canUseAdvancedMode?: boolean;
   isPrivacyMode?: boolean;
   hasAutoCadastro?: boolean;
@@ -42,19 +53,27 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
   companyId = 'empresa-piloto-001',
   userName,
   userRole = 'diretor',
+  rolePermissions,
+  canSeeCaixa = true,
   canUseAdvancedMode,
   isPrivacyMode = false,
   hasAutoCadastro = false,
   resetSignal = 0,
   onHasMessagesChange,
 }) => {
+  const isDemo = isDemoMode();
+  const storageEngine =
+    typeof window !== 'undefined' ? (isDemo ? sessionStorage : localStorage) : null;
+  const activeStorageKey = isDemo ? DEMO_STORAGE_KEY : STORAGE_KEY;
+  const activeSuggestionsKey = isDemo ? DEMO_SUGGESTIONS_KEY : SUGGESTIONS_KEY;
+
   const allowAdvancedMode =
     canUseAdvancedMode !== undefined ? canUseAdvancedMode && userRole !== 'vendedor' : userRole !== 'vendedor';
   const [copilotMode, setCopilotMode] = useState<CopilotMode>('direta');
   const effectiveMode: CopilotMode = allowAdvancedMode ? copilotMode : 'direta';
   const [messages, setMessages] = useState<ChatMessageDTO[]>(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
+      const stored = storageEngine?.getItem(activeStorageKey);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) {
@@ -69,7 +88,7 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
 
   const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>(() => {
     try {
-      const stored = localStorage.getItem(SUGGESTIONS_KEY);
+      const stored = storageEngine?.getItem(activeSuggestionsKey);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) {
@@ -88,6 +107,17 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
   const [statusLabel, setStatusLabel] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [isCatalogOpen, setIsCatalogOpen] = useState(false);
+
+  const authorizedCatalog = useMemo(
+    () =>
+      getAuthorizedAnalysisPresets({
+        userRole,
+        rolePermissions,
+        canSeeCaixa,
+      }),
+    [userRole, rolePermissions, canSeeCaixa]
+  );
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -159,19 +189,19 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
     if (isSending) return;
     try {
       const trimmed = messages.slice(-30);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+      storageEngine?.setItem(activeStorageKey, JSON.stringify(trimmed));
     } catch {
       // ignora quota de storage
     }
-  }, [messages, isSending]);
+  }, [messages, isSending, storageEngine, activeStorageKey]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(SUGGESTIONS_KEY, JSON.stringify(suggestedQuestions));
+      storageEngine?.setItem(activeSuggestionsKey, JSON.stringify(suggestedQuestions));
     } catch {
       // ignora
     }
-  }, [suggestedQuestions]);
+  }, [suggestedQuestions, storageEngine, activeSuggestionsKey]);
 
   // Limpa a conversa quando o usuário toca em "Nova conversa" no Header
   useEffect(() => {
@@ -188,11 +218,11 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
       setInput('');
       setVoiceError(null);
       try {
-        localStorage.removeItem(STORAGE_KEY);
-        localStorage.removeItem(SUGGESTIONS_KEY);
+        storageEngine?.removeItem(activeStorageKey);
+        storageEngine?.removeItem(activeSuggestionsKey);
       } catch {}
     }
-  }, [resetSignal]);
+  }, [resetSignal, storageEngine, activeStorageKey, activeSuggestionsKey]);
 
   // Cleanup ao desmontar
   useEffect(() => {
@@ -314,7 +344,7 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
 
     const recentHistory = messages.slice(-6).map((m) => ({
       role: m.role,
-      content: m.content,
+      content: formatMessageForHistory(m),
     }));
 
     setMessages((prev) => [...prev, userMsg, placeholderAssistant]);
@@ -348,7 +378,11 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, blocks: event.blocks, tableData: event.tableData }
+                  ? {
+                      ...m,
+                      blocks: event.blocks.length > 0 ? event.blocks : undefined,
+                      tableData: event.blocks.length > 0 ? event.tableData : undefined,
+                    }
                   : m
               )
             );
@@ -429,25 +463,34 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
               </h1>
               <p className="text-[14px] text-stone-600 leading-relaxed max-w-[34ch]">
                 {effectiveMode === 'avancada'
-                  ? 'Análise exploratória para cruzamentos de vendas, produtos e comportamento de clientes.'
+                  ? 'Escolha uma análise executiva pronta ou faça qualquer pergunta livre sobre o negócio.'
                   : 'Pergunte sobre vendas, estoque, clientes ou financeiro do seu sistema.'}
               </p>
             </div>
 
-            {/* Sugestões iniciais limpas e fáceis de tocar (sem caixas decorativas) */}
-            <div className="space-y-2 pb-1">
-              {starterPrompts.map((prompt, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => handleSend(prompt)}
-                  className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-white hover:bg-emerald-50/60 text-left text-[13px] font-semibold text-[#14261c] flex items-center justify-between gap-3 active:scale-[0.99] transition-[transform,background-color,color,opacity] cursor-pointer"
-                >
-                  <span className="leading-snug">{prompt}</span>
-                  <ArrowUpRight className="w-4 h-4 text-stone-400 shrink-0" />
-                </button>
-              ))}
-            </div>
+            {/* Sugestões iniciais: Catálogo executivo por categoria (Avançada) ou atalhos rápidos (Direta) */}
+            {effectiveMode === 'avancada' && authorizedCatalog.presets.length > 0 ? (
+              <AdvancedAnalysesCatalog
+                presets={authorizedCatalog.presets}
+                categories={authorizedCatalog.categories}
+                allowCost={authorizedCatalog.allowCost}
+                onSelectPreset={(prompt) => handleSend(prompt)}
+              />
+            ) : (
+              <div className="space-y-2 pb-1">
+                {starterPrompts.map((prompt, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleSend(prompt)}
+                    className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-white hover:bg-emerald-50/60 text-left text-[13px] font-semibold text-[#14261c] flex items-center justify-between gap-3 active:scale-[0.99] transition-[transform,background-color,color,opacity] cursor-pointer"
+                  >
+                    <span className="leading-snug">{prompt}</span>
+                    <ArrowUpRight className="w-4 h-4 text-stone-400 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-5 pb-2">
@@ -467,13 +510,23 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
       {/* Área fixa inferior: Sugestões contextuais + Barra de entrada */}
       <div className="shrink-0 px-3 pt-1.5 pb-2 bg-[#f7f7f5]">
         {!isEmpty && !isSending && suggestedQuestions.length > 0 && (
-          <div className="pb-1.5 overflow-x-auto no-scrollbar flex items-center gap-2">
+          <div
+            className={`pb-2 flex items-center gap-2 ${
+              effectiveMode === 'avancada' || suggestedQuestions.length <= 2
+                ? 'flex-wrap'
+                : 'overflow-x-auto no-scrollbar'
+            }`}
+          >
             {suggestedQuestions.map((q, idx) => (
               <button
                 key={idx}
                 type="button"
                 onClick={() => handleSend(q)}
-                className="shrink-0 min-h-[44px] px-3.5 py-2 rounded-full bg-white hover:bg-emerald-50/70 text-[12px] font-semibold text-[#14261c] active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer"
+                className={`${
+                  effectiveMode === 'avancada' || suggestedQuestions.length <= 2
+                    ? 'max-w-full text-left'
+                    : 'shrink-0'
+                } min-h-[44px] px-3.5 py-2 rounded-full bg-white hover:bg-emerald-50/70 text-[12px] font-semibold text-[#14261c] leading-snug active:scale-95 transition-[transform,background-color,color,opacity] cursor-pointer`}
               >
                 {q}
               </button>
@@ -529,9 +582,9 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
                   aria-checked={effectiveMode === 'direta'}
                   disabled={isSending}
                   onClick={() => handleChangeMode('direta')}
-                  className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-[transform,background-color,color,box-shadow] cursor-pointer disabled:opacity-60 ${
+                  className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-[transform,background-color,color] cursor-pointer disabled:opacity-60 ${
                     effectiveMode === 'direta'
-                      ? 'bg-white text-[#0f291e] shadow-sm'
+                      ? 'bg-white text-[#0f291e]'
                       : 'text-stone-500 hover:text-stone-800'
                   }`}
                 >
@@ -544,9 +597,9 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
                   aria-checked={effectiveMode === 'avancada'}
                   disabled={isSending}
                   onClick={() => handleChangeMode('avancada')}
-                  className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-[transform,background-color,color,box-shadow] cursor-pointer disabled:opacity-60 ${
+                  className={`min-h-[44px] px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-[transform,background-color,color] cursor-pointer disabled:opacity-60 ${
                     effectiveMode === 'avancada'
-                      ? 'bg-[#0f3928] text-white shadow-sm'
+                      ? 'bg-[#0f3928] text-white'
                       : 'text-stone-500 hover:text-stone-800'
                   }`}
                 >
@@ -556,6 +609,25 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {/* Atalho do Catálogo de Análises Executivas (disponível durante conversas no modo Avançada) */}
+                {effectiveMode === 'avancada' &&
+                  !isEmpty &&
+                  !isSending &&
+                  authorizedCatalog.presets.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(8);
+                        setIsCatalogOpen(true);
+                      }}
+                      aria-label="Abrir análises executivas prontas"
+                      title="Análises executivas"
+                      className="w-11 h-11 rounded-full bg-emerald-50 hover:bg-emerald-100/90 text-[#0f3928] flex items-center justify-center shrink-0 active:scale-95 transition-[transform,background-color,color] cursor-pointer"
+                    >
+                      <LayoutGrid className="w-[18px] h-[18px]" />
+                    </button>
+                  )}
+
                 {/* Botão de Microfone (Ditado pt-BR via Web Speech API) */}
                 {hasSpeechSupport && !isSending && (
                   <button
@@ -661,6 +733,16 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
           </div>
         )}
       </div>
+
+      {/* Bottom Sheet de Análises Executivas Prontas (Modo Avançada) */}
+      <AdvancedAnalysesSheet
+        isOpen={isCatalogOpen}
+        presets={authorizedCatalog.presets}
+        categories={authorizedCatalog.categories}
+        allowCost={authorizedCatalog.allowCost}
+        onClose={() => setIsCatalogOpen(false)}
+        onSelectPreset={(prompt) => handleSend(prompt)}
+      />
     </div>
   );
 };

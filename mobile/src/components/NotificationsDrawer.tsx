@@ -27,6 +27,7 @@ import {
 } from '../utils/pushNotifications.js';
 import { supabase } from '../services/supabase.js';
 import { useSwipeRightToClose } from '../utils/useSwipeDownToClose.js';
+import { isDemoMode } from '../demo/demoMode.js';
 
 interface NotificationsDrawerProps {
   isOpen: boolean;
@@ -70,6 +71,8 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     if (!isOpen) return;
 
     loadNotifications();
+    if (isDemoMode()) return;
+
     const currentPerm = getNotificationPermission();
     setPermission(currentPerm);
 
@@ -210,9 +213,11 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     setIsTestingPush(true);
     setTestFeedback(null);
     try {
-      // 1. Sincroniza a assinatura antes do disparo
-      await subscribeToPushNotifications(companyId);
-      // 2. Dispara a notificação de teste no backend
+      if (!isDemoMode()) {
+        // 1. Sincroniza a assinatura antes do disparo
+        await subscribeToPushNotifications(companyId);
+      }
+      // 2. Dispara a notificação de teste
       const res = await triggerTestNotification('sistema', companyId);
       setTestFeedback({ success: res.success, message: res.message });
       // 3. Atualiza a lista in-app
@@ -234,7 +239,8 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const isPushSupported = isPushNotificationSupported();
+  const isDemo = isDemoMode();
+  const isPushSupported = !isDemo && isPushNotificationSupported();
 
   const displayedNotifications =
     filterMode === 'nao_lidas' ? unreadNotifications : notifications;
