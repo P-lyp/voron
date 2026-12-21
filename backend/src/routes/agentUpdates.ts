@@ -124,15 +124,19 @@ agentUpdatesRouter.get('/version', async (req: Request, res: Response) => {
     const changelog = manifest?.changelog || ['Versao estavel do Voron - Agente Local'];
     const isMandatory = Boolean(manifest?.isMandatory);
 
-    const hasUpdate = isVersionNewer(latestVersion, currentVersion);
+    const isClientAhead = Boolean(currentVersion && isVersionNewer(currentVersion, latestVersion));
+    const hasUpdate = !isClientAhead && isVersionNewer(latestVersion, currentVersion);
 
     let trayHasUpdate = false;
-    if (manifest?.tray && manifest.tray.downloadUrl) {
-      if (currentTraySha256 && manifest.tray.sha256) {
+    if (!isClientAhead && manifest?.tray && manifest.tray.downloadUrl) {
+      if (currentTrayVersion && isVersionNewer(currentTrayVersion, manifest.tray.version)) {
+        // Cliente já está em versão do Tray mais nova que o servidor (nunca fazer downgrade)
+        trayHasUpdate = false;
+      } else if (currentTrayVersion && isVersionNewer(manifest.tray.version, currentTrayVersion)) {
+        trayHasUpdate = true;
+      } else if (currentTraySha256 && manifest.tray.sha256) {
         trayHasUpdate = currentTraySha256.trim().toLowerCase() !== manifest.tray.sha256.trim().toLowerCase();
-      } else if (currentTrayVersion) {
-        trayHasUpdate = isVersionNewer(manifest.tray.version, currentTrayVersion);
-      } else {
+      } else if (!currentTrayVersion) {
         trayHasUpdate = true;
       }
     }

@@ -62,7 +62,7 @@ try:
 except Exception:
     pass
 
-TRAY_APP_VERSION = "3.3.0"
+TRAY_APP_VERSION = "3.3.1"
 
 SERVICE_NAMES = ("VoronAgentService", "Voron-Agent-Service", "AIDBAgentService")
 _voron_service_exe = os.path.join(AGENT_DIR, "Voron-Agent-Service.exe")
@@ -172,13 +172,14 @@ def load_update_status_summary():
     last_checked_display = format_iso_to_br(status.get("lastCheckedAt")) or "Aguardando..."
 
     last_result = status.get("lastUpdateResult")
+    has_any_update = bool(status.get("hasUpdate") or status.get("trayHasUpdate"))
     if last_result == "rollback":
         update_state_text = "Rollback"
     elif status.get("hasUpdate") and status.get("latestAvailable"):
         update_state_text = f"Nova v{status['latestAvailable']}"
     elif status.get("trayHasUpdate") and status.get("latestTrayAvailable"):
         update_state_text = f"Tray v{status['latestTrayAvailable']}"
-    elif last_result == "failed":
+    elif last_result == "failed" and has_any_update:
         update_state_text = "Falha"
     elif status.get("lastCheckedAt"):
         update_state_text = "Atualizado"
@@ -192,7 +193,7 @@ def load_update_status_summary():
         "last_checked_display": last_checked_display,
         "update_state_text": update_state_text,
         "last_update_result": last_result,
-        "has_update": bool(status.get("hasUpdate") or status.get("trayHasUpdate")),
+        "has_update": has_any_update,
     }
 
 def sync_tray_version_to_status_file():
@@ -855,9 +856,13 @@ class AgentController:
                 "latestAvailable": latest,
                 "hasUpdate": has_update,
                 "trayHasUpdate": tray_has_update,
+                "agentVersion": current_ver,
             }
             if tray_info.get("version"):
                 patch["latestTrayAvailable"] = str(tray_info["version"])
+            # Limpa resultado "failed" obsoleto se o agente ja esta atualizado
+            if not has_update and not tray_has_update and read_update_status_file().get("lastUpdateResult") == "failed":
+                patch["lastUpdateResult"] = None
             write_update_status_patch(patch)
             self.update_info = load_update_status_summary()
             self.version = self.update_info.get("agent_version", current_ver)
@@ -965,8 +970,8 @@ class VoronMainWindow(ctk.CTk):
         self.on_quit_callback = on_quit_callback
 
         self.title("Voron — Agente Local")
-        self.geometry("880x630")
-        self.minsize(800, 560)
+        self.geometry("880x670")
+        self.minsize(820, 630)
         self.configure(fg_color=C_BG_APP)
 
         # Intercepta clique no 'X' para minimizar silenciosamente na bandeja
@@ -1205,13 +1210,13 @@ class VoronMainWindow(ctk.CTk):
             text="Atualizações automáticas",
             font=(FONT_FAMILY, 14, "bold"),
             text_color=C_TEXT_MAIN,
-        ).pack(anchor="w", padx=20, pady=(18, 2))
+        ).pack(anchor="w", padx=20, pady=(14, 2))
         ctk.CTkLabel(
             upd_card,
             text="Acompanhe a versão instalada e o histórico do auto-update.",
             font=(FONT_FAMILY, 11),
             text_color=C_TEXT_MUTED,
-        ).pack(anchor="w", padx=20, pady=(0, 14))
+        ).pack(anchor="w", padx=20, pady=(0, 10))
 
         upd_rows = ctk.CTkFrame(upd_card, fg_color="transparent")
         upd_rows.pack(fill="x", padx=20)
@@ -1225,19 +1230,19 @@ class VoronMainWindow(ctk.CTk):
             ("Última verificação", upd_info.get("last_checked_display", "Aguardando..."), "last_chk"),
         ]:
             row = ctk.CTkFrame(upd_rows, fg_color="transparent")
-            row.pack(fill="x", pady=4)
+            row.pack(fill="x", pady=3)
             ctk.CTkLabel(row, text=label_txt, font=(FONT_FAMILY, 12), text_color=C_TEXT_MUTED).pack(side="left")
             val_lbl = ctk.CTkLabel(row, text=default_val, font=(FONT_FAMILY, 12, "bold"), text_color=C_TEXT_MAIN)
             val_lbl.pack(side="right")
             self._upd_labels[key] = val_lbl
 
         upd_footer = ctk.CTkFrame(upd_card, fg_color="transparent")
-        upd_footer.pack(fill="x", side="bottom", padx=20, pady=(14, 18))
+        upd_footer.pack(fill="x", side="bottom", padx=20, pady=(10, 14))
 
         self.btn_check_update = ctk.CTkButton(
             upd_footer,
             text="Verificar atualização agora",
-            height=38,
+            height=36,
             corner_radius=10,
             fg_color=C_SURFACE_ALT,
             hover_color=C_SURFACE_HOVER,
@@ -1256,8 +1261,9 @@ class VoronMainWindow(ctk.CTk):
             text_color=C_TEXT_MUTED,
             wraplength=360,
             justify="left",
+            height=16,
         )
-        self.lbl_update_feedback.pack(anchor="w", pady=(6, 0))
+        self.lbl_update_feedback.pack(anchor="w", pady=(4, 0))
 
         # Painel Direito: Diagnóstico de Saúde
         diag_card = ctk.CTkFrame(lower_grid, fg_color=C_SURFACE, corner_radius=14)
@@ -1268,16 +1274,16 @@ class VoronMainWindow(ctk.CTk):
             text="Diagnóstico de conexões",
             font=(FONT_FAMILY, 14, "bold"),
             text_color=C_TEXT_MAIN,
-        ).pack(anchor="w", padx=20, pady=(18, 2))
+        ).pack(anchor="w", padx=20, pady=(14, 2))
         ctk.CTkLabel(
             diag_card,
             text="Testa simultaneamente o túnel na nuvem e a leitura no Firebird.",
             font=(FONT_FAMILY, 11),
             text_color=C_TEXT_MUTED,
-        ).pack(anchor="w", padx=20, pady=(0, 14))
+        ).pack(anchor="w", padx=20, pady=(0, 10))
 
         self.diag_status_box = ctk.CTkFrame(diag_card, fg_color=C_INPUT_BG, corner_radius=10)
-        self.diag_status_box.pack(fill="x", padx=20, pady=(0, 12))
+        self.diag_status_box.pack(fill="x", padx=20, pady=(0, 10))
 
         self.lbl_diag_feedback = ctk.CTkLabel(
             self.diag_status_box,
@@ -1300,7 +1306,7 @@ class VoronMainWindow(ctk.CTk):
         self.lbl_diag_detail.pack(anchor="w", padx=20)
 
         diag_footer = ctk.CTkFrame(diag_card, fg_color="transparent")
-        diag_footer.pack(fill="x", side="bottom", padx=20, pady=(14, 18))
+        diag_footer.pack(fill="x", side="bottom", padx=20, pady=(10, 14))
 
         self.btn_run_diagnostic = ctk.CTkButton(
             diag_footer,
@@ -2000,11 +2006,19 @@ class VoronMainWindow(ctk.CTk):
             last_chk = upd.get("last_checked_display", "Aguardando...")
             state_txt = upd.get("update_state_text", "Pendente")
 
+            last_res = upd.get("last_update_result")
+            if last_res == "success" and last_upd != "Instalação inicial":
+                last_upd_color = C_GREEN_TEXT
+            elif last_res == "rollback" or (last_res == "failed" and upd.get("has_update")):
+                last_upd_color = C_RED_TEXT
+            else:
+                last_upd_color = C_TEXT_MAIN
+
             self._upd_labels["agent_ver"].configure(text=f"v{self.controller.version}")
             self._upd_labels["tray_ver"].configure(text=f"v{TRAY_APP_VERSION}")
             self._upd_labels["last_upd"].configure(
                 text=last_upd,
-                text_color=C_GREEN_TEXT if upd.get("last_update_result") == "success" else C_RED_TEXT if upd.get("last_update_result") in ("rollback", "failed") else C_TEXT_MAIN,
+                text_color=last_upd_color,
             )
             self._upd_labels["last_chk"].configure(
                 text=f"{last_chk} • {state_txt}",

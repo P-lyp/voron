@@ -127,6 +127,10 @@ export class AgentUpdater {
       if (info.tray?.version) {
         patch.latestTrayAvailable = info.tray.version;
       }
+      // Limpa estado "failed" obsoleto se o agente já está em dia com o servidor
+      if (!info.hasUpdate && !info.trayHasUpdate && this.readUpdateStatus().lastUpdateResult === 'failed') {
+        patch.lastUpdateResult = undefined;
+      }
     }
     this.writeUpdateStatusPatch(patch);
   }

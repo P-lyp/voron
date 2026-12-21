@@ -1,6 +1,6 @@
 {
   "name": "@ai-db/agent",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Voron - Agente Local On-Premise para conexao com Firebird 5.0 e tunel WebSocket",
   "main": "src/index.ts",
   "scripts": {
