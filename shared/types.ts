@@ -63,11 +63,44 @@ export interface HeartbeatMessage {
   companyId: string;
   timestamp: number;
   version?: string;
+  trayVersion?: string;
+  lastUpdatedAt?: string;
 }
 
 // ==========================================
 // Contratos de Auto-Update e Versionamento
 // ==========================================
+
+export interface TrayReleaseInfoDTO {
+  version: string;
+  sha256: string;
+  sizeBytes?: number;
+  downloadUrl: string;
+  releaseDate?: string;
+  sourceHash?: string;
+}
+
+export interface AgentReleaseInfoDTO {
+  name: string;
+  version: string;
+  sha256: string;
+  sizeBytes: number;
+  releaseDate: string;
+  isMandatory: boolean;
+  downloadUrl: string;
+  changelog: string[];
+  tray?: TrayReleaseInfoDTO;
+  installerUrl?: string;
+}
+
+export interface BatchAgentUpdateResultDTO {
+  targetVersion: string;
+  includeTray: boolean;
+  dispatched: string[];
+  skippedOffline: string[];
+  skippedUpToDate: string[];
+  failed: Array<{ slug: string; error: string }>;
+}
 
 export interface AgentUpdateCommandEnvelope {
   correlationId: string;
@@ -76,6 +109,10 @@ export interface AgentUpdateCommandEnvelope {
   downloadUrl: string;
   sha256: string;
   force?: boolean;
+  includeTray?: boolean;
+  trayVersion?: string;
+  trayDownloadUrl?: string;
+  traySha256?: string;
 }
 
 export type AgentUpdateStage =
@@ -110,6 +147,8 @@ export interface AgentVersionInfoDTO {
   releaseDate?: string;
   downloadUrl?: string;
   changelog?: string[];
+  tray?: TrayReleaseInfoDTO;
+  trayHasUpdate?: boolean;
 }
 
 // DTO do Dashboard Executivo Móvel
@@ -860,6 +899,11 @@ export interface CompanyDTO {
   blockedReason?: string | null;
   isOnline?: boolean;
   lastPingMs?: number;
+  agentVersion?: string;
+  trayVersion?: string;
+  agentLastUpdatedAt?: string | null;
+  agentLastSeenAt?: string | null;
+  updateProgress?: AgentUpdateProgressEnvelope;
   tokens?: AgentTokenDTO[];
   businessRules: BusinessRules;
   activationCode?: string;

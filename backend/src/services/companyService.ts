@@ -178,6 +178,10 @@ export class CompanyService {
             isActive: row.isActive,
             activeUntil: row.activeUntil || null,
             blockedReason: row.blockedReason || null,
+            agentVersion: row.agentVersion || undefined,
+            trayVersion: row.trayVersion || undefined,
+            agentLastUpdatedAt: row.agentLastUpdatedAt || null,
+            agentLastSeenAt: row.agentLastSeenAt || null,
             tokens: row.tokens || [],
             businessRules: normalizeBusinessRules(row.businessRules),
             activationCode: row.activationCode || undefined,
@@ -224,6 +228,10 @@ export class CompanyService {
         isActive: row.is_active,
         activeUntil: row.active_until || null,
         blockedReason: row.blocked_reason || null,
+        agentVersion: row.agent_version || undefined,
+        trayVersion: row.tray_version || undefined,
+        agentLastUpdatedAt: row.agent_last_updated_at || null,
+        agentLastSeenAt: row.agent_last_seen_at || null,
         tokens: tokensByCompany.get(row.id) || (row.slug === 'empresa-piloto-001' ? [{
           id: 'default-token-id',
           companyId: row.id,
@@ -240,6 +248,33 @@ export class CompanyService {
     } catch (err: any) {
       console.error('[CompanyService] Erro ao listar empresas:', err.message);
       return [this.getDefaultCompany('empresa-piloto-001')];
+    }
+  }
+
+  public async updateAgentTelemetry(
+    slugOrId: string,
+    telemetry: { agentVersion?: string; trayVersion?: string; lastUpdatedAt?: string }
+  ): Promise<void> {
+    try {
+      const normalizedUpdatedAt =
+        telemetry.lastUpdatedAt && !Number.isNaN(Date.parse(telemetry.lastUpdatedAt))
+          ? new Date(telemetry.lastUpdatedAt).toISOString()
+          : null;
+
+      const { error } = await supabase.rpc('update_company_agent_telemetry_rpc', {
+        p_company_slug: slugOrId,
+        p_agent_version: telemetry.agentVersion || null,
+        p_tray_version: telemetry.trayVersion || null,
+        p_last_updated_at: normalizedUpdatedAt,
+      });
+
+      if (!error) {
+        companyCache.delete(slugOrId);
+      } else {
+        console.warn(`[CompanyService] Falha ao persistir telemetria de [${slugOrId}]: ${error.message}`);
+      }
+    } catch (err: any) {
+      console.warn(`[CompanyService] Exceção ao persistir telemetria de [${slugOrId}]: ${err?.message || err}`);
     }
   }
 
@@ -294,6 +329,10 @@ export class CompanyService {
         isActive: data.is_active,
         activeUntil: data.active_until || null,
         blockedReason: data.blocked_reason || null,
+        agentVersion: data.agent_version || undefined,
+        trayVersion: data.tray_version || undefined,
+        agentLastUpdatedAt: data.agent_last_updated_at || null,
+        agentLastSeenAt: data.agent_last_seen_at || null,
         tokens: tokens.length > 0 ? tokens : (slug === 'empresa-piloto-001' ? [{
           id: 'default-token-id',
           companyId: data.id,

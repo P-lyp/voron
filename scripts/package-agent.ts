@@ -103,7 +103,29 @@ async function packageAgent(): Promise<void> {
   const sha256 = calculateSha256(zipPath);
   const sizeBytes = fs.statSync(zipPath).size;
 
-  // 6. Geração do version.json
+  // 6. Preserva metadados existentes de tray / installerUrl se não forem sobrescritos por env
+  let existingManifest: Record<string, any> = {};
+  const existingManifestPath = path.join(BACKEND_RELEASES_DIR, 'version.json');
+  if (fs.existsSync(existingManifestPath)) {
+    try {
+      existingManifest = JSON.parse(fs.readFileSync(existingManifestPath, 'utf-8')) || {};
+    } catch {
+      existingManifest = {};
+    }
+  }
+
+  let trayMeta: Record<string, any> | undefined = existingManifest.tray;
+  if (process.env.VORON_TRAY_META_JSON) {
+    try {
+      trayMeta = JSON.parse(process.env.VORON_TRAY_META_JSON);
+    } catch (err) {
+      throw new Error(`VORON_TRAY_META_JSON invalido: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const installerUrl = process.env.VORON_INSTALLER_URL?.trim() || existingManifest.installerUrl;
+
+  // 7. Geração do version.json
   const isMandatory = process.env.VORON_RELEASE_MANDATORY === 'true';
   const customNote = process.env.VORON_RELEASE_NOTE?.trim();
   const changelog = [
@@ -114,7 +136,7 @@ async function packageAgent(): Promise<void> {
     'Executavel VoronTray e servico Voron aprimorados',
   ];
 
-  const versionInfo = {
+  const versionInfo: Record<string, any> = {
     name: 'Voron - Agente Local',
     version,
     sha256,
@@ -124,6 +146,12 @@ async function packageAgent(): Promise<void> {
     downloadUrl: '/api/agent/update/download',
     changelog,
   };
+  if (trayMeta && trayMeta.downloadUrl) {
+    versionInfo.tray = trayMeta;
+  }
+  if (installerUrl) {
+    versionInfo.installerUrl = installerUrl;
+  }
 
   const versionJsonContent = JSON.stringify(versionInfo, null, 2);
   fs.writeFileSync(path.join(RELEASES_DIR, 'version.json'), versionJsonContent, 'utf-8');

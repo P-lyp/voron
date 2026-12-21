@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "Voron - Agente Local"
-#define MyAppVersion "3.1.0"
+#define MyAppVersion "3.2.0"
 #define MyAppPublisher "Voron Sistemas"
 #define MyAppURL "https://voron.com.br"
 #define MyAppExeName "VoronTray.exe"
@@ -68,8 +68,10 @@ Source: "winsw.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntex
 Source: "instalar-servico.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "desinstalar-servico.bat"; DestDir: "{app}"; Flags: ignoreversion
 
-; 3. Codigo Compilado do Agente (Node.js)
+; 3. Codigo Compilado do Agente (Node.js) e Metadados de Versao/Update
 Source: "dist\*"; DestDir: "{app}\dist"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "package.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "scripts\update-worker.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion skipifsourcedoesntexist
 
 ; 4. Arquivo de Configuracao Estruturado (voron.config.json)
 ; IMPORTANTE: Se o cliente ja tiver o arquivo configurado, NUNCA sobrescreve (onlyifdoesntexist)

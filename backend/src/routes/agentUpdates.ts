@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { CompanyService } from '../services/companyService.js';
-import { AgentVersionInfoDTO } from '@ai-db/shared';
+import { AgentReleaseInfoDTO, AgentVersionInfoDTO } from '@ai-db/shared';
 
 export const agentUpdatesRouter = Router();
 
@@ -33,7 +33,7 @@ function getReleasesDir(): string {
 }
 
 // Função utilitária para comparação semântica de versões (ex: 1.1.0 > 1.0.0)
-function isVersionNewer(remote: string, current: string): boolean {
+export function isVersionNewer(remote: string, current: string): boolean {
   if (!current || !current.trim()) return true;
   const clean = (v: string) =>
     v
@@ -49,6 +49,57 @@ function isVersionNewer(remote: string, current: string): boolean {
   return rPat > cPat;
 }
 
+// Lê o manifesto version.json atual do servidor
+export function readCurrentReleaseManifest(): AgentReleaseInfoDTO | null {
+  const releasesDir = getReleasesDir();
+  const versionJsonPath = path.join(releasesDir, 'version.json');
+
+  if (fs.existsSync(versionJsonPath)) {
+    try {
+      const raw = fs.readFileSync(versionJsonPath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      return {
+        name: parsed.name || 'Voron - Agente Local',
+        version: parsed.version || '1.0.0',
+        sha256: parsed.sha256 || '',
+        sizeBytes: Number(parsed.sizeBytes) || 0,
+        releaseDate: parsed.releaseDate || new Date().toISOString(),
+        isMandatory: Boolean(parsed.isMandatory),
+        downloadUrl: parsed.downloadUrl || '/api/agent/update/download',
+        changelog: Array.isArray(parsed.changelog)
+          ? parsed.changelog
+          : ['Versao estavel do Voron - Agente Local'],
+        tray: parsed.tray && parsed.tray.downloadUrl ? parsed.tray : undefined,
+        installerUrl: typeof parsed.installerUrl === 'string' && parsed.installerUrl.trim()
+          ? parsed.installerUrl.trim()
+          : undefined,
+      };
+    } catch (err: any) {
+      console.warn(`[AgentUpdates] Falha ao ler version.json: ${err.message}`);
+    }
+  }
+
+  // Fallback para desenvolvimento: tenta ler a versão do package.json do agent
+  const agentPkgPath = path.resolve(process.cwd(), 'agent', 'package.json');
+  if (fs.existsSync(agentPkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(agentPkgPath, 'utf-8'));
+      return {
+        name: 'Voron - Agente Local',
+        version: pkg.version || '1.0.0',
+        sha256: '',
+        sizeBytes: 0,
+        releaseDate: new Date().toISOString(),
+        isMandatory: false,
+        downloadUrl: '/api/agent/update/download',
+        changelog: ['Versao estavel do Voron - Agente Local'],
+      };
+    } catch {}
+  }
+
+  return null;
+}
+
 // 1. Passo 1: Checagem Leve de Metadados da Versão (~400 bytes)
 agentUpdatesRouter.get('/version', async (req: Request, res: Response) => {
   try {
@@ -56,53 +107,48 @@ agentUpdatesRouter.get('/version', async (req: Request, res: Response) => {
       (req.query.current as string) ||
       (req.headers['x-agent-version'] as string) ||
       '';
+    const currentTrayVersion =
+      (req.query.trayCurrent as string) ||
+      (req.headers['x-tray-version'] as string) ||
+      '';
+    const currentTraySha256 =
+      (req.query.traySha256 as string) ||
+      (req.headers['x-tray-sha256'] as string) ||
+      '';
 
-    const releasesDir = getReleasesDir();
-    const versionJsonPath = path.join(releasesDir, 'version.json');
-
-    let latestVersion = '1.0.0';
-    let sha256 = '';
-    let sizeBytes = 0;
-    let releaseDate = new Date().toISOString();
-    let changelog: string[] = ['Versao estavel do Voron - Agente Local'];
-    let isMandatory = false;
-
-    if (fs.existsSync(versionJsonPath)) {
-      try {
-        const raw = fs.readFileSync(versionJsonPath, 'utf-8');
-        const parsed = JSON.parse(raw);
-        latestVersion = parsed.version || latestVersion;
-        sha256 = parsed.sha256 || '';
-        sizeBytes = parsed.sizeBytes || 0;
-        releaseDate = parsed.releaseDate || releaseDate;
-        changelog = parsed.changelog || changelog;
-        isMandatory = !!parsed.isMandatory;
-      } catch (err: any) {
-        console.warn(`[AgentUpdates] Falha ao ler version.json: ${err.message}`);
-      }
-    } else {
-      // Fallback para desenvolvimento: tenta ler a versão do package.json do agent
-      const agentPkgPath = path.resolve(process.cwd(), 'agent', 'package.json');
-      if (fs.existsSync(agentPkgPath)) {
-        try {
-          const pkg = JSON.parse(fs.readFileSync(agentPkgPath, 'utf-8'));
-          latestVersion = pkg.version || '1.0.0';
-        } catch {}
-      }
-    }
+    const manifest = readCurrentReleaseManifest();
+    const latestVersion = manifest?.version || '1.0.0';
+    const sha256 = manifest?.sha256 || '';
+    const sizeBytes = manifest?.sizeBytes || 0;
+    const releaseDate = manifest?.releaseDate || new Date().toISOString();
+    const changelog = manifest?.changelog || ['Versao estavel do Voron - Agente Local'];
+    const isMandatory = Boolean(manifest?.isMandatory);
 
     const hasUpdate = isVersionNewer(latestVersion, currentVersion);
+
+    let trayHasUpdate = false;
+    if (manifest?.tray && manifest.tray.downloadUrl) {
+      if (currentTraySha256 && manifest.tray.sha256) {
+        trayHasUpdate = currentTraySha256.trim().toLowerCase() !== manifest.tray.sha256.trim().toLowerCase();
+      } else if (currentTrayVersion) {
+        trayHasUpdate = isVersionNewer(manifest.tray.version, currentTrayVersion);
+      } else {
+        trayHasUpdate = true;
+      }
+    }
 
     const info: AgentVersionInfoDTO = {
       current: currentVersion || undefined,
       latest: latestVersion,
       hasUpdate,
       isMandatory,
-      sha256: hasUpdate ? sha256 : undefined,
-      sizeBytes: hasUpdate ? sizeBytes : undefined,
-      releaseDate: hasUpdate ? releaseDate : undefined,
-      downloadUrl: hasUpdate ? '/api/agent/update/download' : undefined,
-      changelog: hasUpdate ? changelog : undefined,
+      sha256: hasUpdate || trayHasUpdate ? sha256 : undefined,
+      sizeBytes: hasUpdate || trayHasUpdate ? sizeBytes : undefined,
+      releaseDate: hasUpdate || trayHasUpdate ? releaseDate : undefined,
+      downloadUrl: hasUpdate || trayHasUpdate ? (manifest?.downloadUrl || '/api/agent/update/download') : undefined,
+      changelog: hasUpdate || trayHasUpdate ? changelog : undefined,
+      tray: manifest?.tray,
+      trayHasUpdate: manifest?.tray ? trayHasUpdate : undefined,
     };
 
     return res.json(info);
@@ -114,7 +160,6 @@ agentUpdatesRouter.get('/version', async (req: Request, res: Response) => {
 // 2. Passo 2: Download do Pacote Completo (Apenas quando hasUpdate === true)
 agentUpdatesRouter.get('/download', async (req: Request, res: Response) => {
   try {
-    const rawCompanyId = (req.headers['x-company-id'] as string) || (req.query.companyId as string) || '';
     const agentToken = (req.headers['x-agent-token'] as string) || (req.query.token as string) || '';
 
     // Validação de autenticação para evitar downloads não autorizados

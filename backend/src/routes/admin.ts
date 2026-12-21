@@ -1,9 +1,16 @@
 import { Router, Request, Response } from 'express';
-import fs from 'fs';
-import path from 'path';
 import { CompanyService } from '../services/companyService.js';
 import { AgentManager } from '../gateway/agentManager.js';
-import { ErpTipoMovimentoDTO, ErpVendedorDTO, ErpFormaPagamentoDTO, ErpCaixaDTO, ErpTipoDocumentoDTO, UserRole } from '@ai-db/shared';
+import { readCurrentReleaseManifest, isVersionNewer } from './agentUpdates.js';
+import {
+  BatchAgentUpdateResultDTO,
+  ErpTipoMovimentoDTO,
+  ErpVendedorDTO,
+  ErpFormaPagamentoDTO,
+  ErpCaixaDTO,
+  ErpTipoDocumentoDTO,
+  UserRole,
+} from '@ai-db/shared';
 import { authenticateToken, requireAdmin } from '../middleware/authMiddleware.js';
 
 export const adminRouter = Router();
@@ -15,14 +22,16 @@ adminRouter.use(authenticateToken);
 adminRouter.use(requireAdmin);
 
 
-// 1. Listar todas as empresas cadastradas com status online ao vivo
+// 1. Listar todas as empresas cadastradas com status online e telemetria ao vivo
 adminRouter.get('/companies', async (req: Request, res: Response) => {
   try {
     const companies = await companyService.getAllCompanies(req.user?.token);
     const enriched = companies.map((c) => ({
       ...c,
       isOnline: agentManager.isAgentOnline(c.slug),
-      agentVersion: agentManager.getAgentVersion(c.slug),
+      agentVersion: agentManager.getAgentVersion(c.slug) || c.agentVersion,
+      trayVersion: agentManager.getTrayVersion(c.slug) || c.trayVersion,
+      agentLastUpdatedAt: agentManager.getAgentLastUpdatedAt(c.slug) || c.agentLastUpdatedAt || null,
       updateProgress: agentManager.getAgentUpdateProgress(c.slug),
     }));
     return res.json(enriched);
@@ -60,7 +69,9 @@ adminRouter.get('/companies/:slug', async (req: Request, res: Response) => {
     return res.json({
       ...company,
       isOnline: agentManager.isAgentOnline(slug),
-      agentVersion: agentManager.getAgentVersion(slug),
+      agentVersion: agentManager.getAgentVersion(slug) || company.agentVersion,
+      trayVersion: agentManager.getTrayVersion(slug) || company.trayVersion,
+      agentLastUpdatedAt: agentManager.getAgentLastUpdatedAt(slug) || company.agentLastUpdatedAt || null,
       updateProgress: agentManager.getAgentUpdateProgress(slug),
     });
   } catch (err: any) {
@@ -343,7 +354,17 @@ adminRouter.put('/users/:userId/role', async (req: Request, res: Response) => {
   }
 });
 
-// 12. Disparar comando de atualizacao remota para o Voron - Agente Local da empresa
+// 12. Consultar manifesto da release atual publicada no servidor
+adminRouter.get('/agent-release', (_req: Request, res: Response) => {
+  try {
+    const release = readCurrentReleaseManifest();
+    return res.json({ release });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 13. Disparar comando de atualizacao remota para o Voron - Agente Local da empresa
 adminRouter.post('/companies/:slug/update-agent', async (req: Request, res: Response) => {
   try {
     const slug = req.params.slug;
@@ -353,27 +374,12 @@ adminRouter.post('/companies/:slug/update-agent', async (req: Request, res: Resp
       });
     }
 
-    let targetVersion = req.body?.targetVersion;
-    let sha256 = req.body?.sha256;
-    let downloadUrl = req.body?.downloadUrl || '/api/agent/update/download';
+    const manifest = readCurrentReleaseManifest();
+    const targetVersion = req.body?.targetVersion || manifest?.version;
+    const sha256 = req.body?.sha256 || manifest?.sha256 || '';
+    const downloadUrl = req.body?.downloadUrl || manifest?.downloadUrl || '/api/agent/update/download';
     const force = !!req.body?.force;
-
-    if (!targetVersion || !sha256) {
-      const candidates = [
-        path.resolve(process.cwd(), 'releases', 'version.json'),
-        path.resolve(process.cwd(), 'backend', 'releases', 'version.json'),
-      ];
-      for (const c of candidates) {
-        if (fs.existsSync(c)) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(c, 'utf-8'));
-            targetVersion = targetVersion || parsed.version;
-            sha256 = sha256 || parsed.sha256;
-            break;
-          } catch {}
-        }
-      }
-    }
+    const includeTray = Boolean(req.body?.includeTray && manifest?.tray?.downloadUrl);
 
     if (!targetVersion) {
       return res.status(400).json({ error: 'Nenhuma versao de atualizacao disponivel no servidor.' });
@@ -382,15 +388,95 @@ adminRouter.post('/companies/:slug/update-agent', async (req: Request, res: Resp
     agentManager.sendUpdateCommand(slug, {
       targetVersion,
       downloadUrl,
-      sha256: sha256 || '',
+      sha256,
       force,
+      includeTray,
+      trayVersion: includeTray ? manifest?.tray?.version : undefined,
+      trayDownloadUrl: includeTray ? manifest?.tray?.downloadUrl : undefined,
+      traySha256: includeTray ? manifest?.tray?.sha256 : undefined,
     });
 
     return res.json({
       success: true,
-      message: `Comando de atualizacao para v${targetVersion} despachado com sucesso para o Voron - Agente Local [${slug}].`,
+      message: `Comando de atualizacao para v${targetVersion}${includeTray ? ' (incluindo VoronTray)' : ''} despachado com sucesso para o Voron - Agente Local [${slug}].`,
       targetVersion,
+      includeTray,
     });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 14. Disparo em lote de atualizacao remota (clientes selecionados ou todos desatualizados)
+adminRouter.post('/agents/update-batch', async (req: Request, res: Response) => {
+  try {
+    const manifest = readCurrentReleaseManifest();
+    if (!manifest || !manifest.version) {
+      return res.status(400).json({ error: 'Nenhuma versao de atualizacao disponivel no servidor.' });
+    }
+
+    const { slugs, allOutdated, includeTray: rawIncludeTray, force } = req.body || {};
+    const includeTray = Boolean(rawIncludeTray && manifest.tray?.downloadUrl);
+
+    const companies = await companyService.getAllCompanies(req.user?.token);
+    const targetCompanies = Array.isArray(slugs) && slugs.length > 0
+      ? companies.filter((c) => slugs.includes(c.slug))
+      : allOutdated
+      ? companies
+      : [];
+
+    const result: BatchAgentUpdateResultDTO = {
+      targetVersion: manifest.version,
+      includeTray,
+      dispatched: [],
+      skippedOffline: [],
+      skippedUpToDate: [],
+      failed: [],
+    };
+
+    let dispatchedCount = 0;
+    for (const company of targetCompanies) {
+      const liveAgentVer = agentManager.getAgentVersion(company.slug) || company.agentVersion || '';
+      const liveTrayVer = agentManager.getTrayVersion(company.slug) || company.trayVersion || '';
+      const isAgentOutdated = !liveAgentVer || isVersionNewer(manifest.version, liveAgentVer);
+      const isTrayOutdated = Boolean(
+        includeTray &&
+          manifest.tray?.version &&
+          (!liveTrayVer || isVersionNewer(manifest.tray.version, liveTrayVer))
+      );
+
+      if (!force && allOutdated && !isAgentOutdated && !isTrayOutdated) {
+        result.skippedUpToDate.push(company.slug);
+        continue;
+      }
+
+      if (!agentManager.isAgentOnline(company.slug)) {
+        result.skippedOffline.push(company.slug);
+        continue;
+      }
+
+      try {
+        if (dispatchedCount >= 2) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+        agentManager.sendUpdateCommand(company.slug, {
+          targetVersion: manifest.version,
+          downloadUrl: manifest.downloadUrl || '/api/agent/update/download',
+          sha256: manifest.sha256 || '',
+          force: Boolean(force),
+          includeTray,
+          trayVersion: includeTray ? manifest.tray?.version : undefined,
+          trayDownloadUrl: includeTray ? manifest.tray?.downloadUrl : undefined,
+          traySha256: includeTray ? manifest.tray?.sha256 : undefined,
+        });
+        result.dispatched.push(company.slug);
+        dispatchedCount++;
+      } catch (err: any) {
+        result.failed.push({ slug: company.slug, error: err?.message || 'Erro desconhecido' });
+      }
+    }
+
+    return res.json(result);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

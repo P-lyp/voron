@@ -59,10 +59,148 @@ try:
 except Exception:
     pass
 
+TRAY_APP_VERSION = "3.2.0"
+
 SERVICE_NAMES = ("VoronAgentService", "Voron-Agent-Service", "AIDBAgentService")
 _voron_service_exe = os.path.join(AGENT_DIR, "Voron-Agent-Service.exe")
 _legacy_service_exe = os.path.join(AGENT_DIR, "AI-DB-Agent-Service.exe")
 SERVICE_EXE = _voron_service_exe if os.path.exists(_voron_service_exe) or not os.path.exists(_legacy_service_exe) else _legacy_service_exe
+
+UPDATE_STATUS_PATH = os.path.join(LOGS_DIR, "update-status.json")
+UPDATE_LOG_PATH = os.path.join(LOGS_DIR, "update.log")
+PENDING_TRAY_DIR = os.path.join(AGENT_DIR, "updates", "pending")
+PENDING_TRAY_EXE = os.path.join(PENDING_TRAY_DIR, "VoronTray.exe")
+PENDING_TRAY_META = os.path.join(PENDING_TRAY_DIR, "tray-meta.json")
+
+def format_iso_to_br(iso_str):
+    if not iso_str or not isinstance(iso_str, str):
+        return None
+    try:
+        clean = iso_str.strip()
+        if clean.endswith("Z"):
+            clean = clean[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(clean)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return None
+
+def read_update_status_file():
+    if not os.path.exists(UPDATE_STATUS_PATH):
+        return {}
+    try:
+        with open(UPDATE_STATUS_PATH, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def write_update_status_patch(patch):
+    try:
+        os.makedirs(LOGS_DIR, exist_ok=True)
+        current = read_update_status_file()
+        current.update(patch)
+        tmp_path = UPDATE_STATUS_PATH + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(current, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, UPDATE_STATUS_PATH)
+    except Exception as e:
+        log_tray(f"Aviso ao atualizar update-status.json: {e}")
+
+def resolve_installed_agent_version():
+    candidates = [
+        os.path.join(AGENT_DIR, "package.json"),
+        os.path.join(EXE_DIR, "package.json"),
+        os.path.join(AGENT_DIR, "..", "agent", "package.json"),
+    ]
+    for pkg_path in candidates:
+        norm = os.path.abspath(pkg_path)
+        if os.path.exists(norm):
+            try:
+                with open(norm, "r", encoding="utf-8") as f:
+                    pkg = json.load(f)
+                if pkg.get("name") == "@ai-db/agent" and isinstance(pkg.get("version"), str) and pkg.get("version").strip():
+                    return pkg["version"].strip()
+            except Exception:
+                pass
+
+    status = read_update_status_file()
+    if isinstance(status.get("agentVersion"), str) and status["agentVersion"].strip():
+        return status["agentVersion"].strip()
+
+    cfg_path = get_config_json_path()
+    if os.path.exists(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if isinstance(cfg.get("version"), str) and cfg["version"].strip():
+                return cfg["version"].strip()
+        except Exception:
+            pass
+
+    return TRAY_APP_VERSION
+
+def read_last_success_from_update_log():
+    if not os.path.exists(UPDATE_LOG_PATH):
+        return None
+    try:
+        last_ts = None
+        with open(UPDATE_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "[SUCESSO] ATUALIZACAO CONCLUIDA" in line:
+                    m = re.match(r"^\[(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2})(?::\d{2})?\]", line.strip())
+                    if m:
+                        last_ts = m.group(1)
+        return last_ts
+    except Exception:
+        return None
+
+def load_update_status_summary():
+    status = read_update_status_file()
+    agent_version = resolve_installed_agent_version()
+
+    last_updated_display = format_iso_to_br(status.get("lastUpdatedAt"))
+    if not last_updated_display:
+        last_updated_display = read_last_success_from_update_log()
+    if not last_updated_display:
+        last_updated_display = "Instalação inicial"
+
+    last_checked_display = format_iso_to_br(status.get("lastCheckedAt")) or "Aguardando..."
+
+    last_result = status.get("lastUpdateResult")
+    if last_result == "rollback":
+        update_state_text = "Rollback"
+    elif status.get("hasUpdate") and status.get("latestAvailable"):
+        update_state_text = f"Nova v{status['latestAvailable']}"
+    elif status.get("trayHasUpdate") and status.get("latestTrayAvailable"):
+        update_state_text = f"Tray v{status['latestTrayAvailable']}"
+    elif last_result == "failed":
+        update_state_text = "Falha"
+    elif status.get("lastCheckedAt"):
+        update_state_text = "Atualizado"
+    else:
+        update_state_text = "Pendente"
+
+    return {
+        "agent_version": agent_version,
+        "tray_version": TRAY_APP_VERSION,
+        "last_updated_display": last_updated_display,
+        "last_checked_display": last_checked_display,
+        "update_state_text": update_state_text,
+        "last_update_result": last_result,
+        "has_update": bool(status.get("hasUpdate") or status.get("trayHasUpdate")),
+    }
+
+def sync_tray_version_to_status_file():
+    try:
+        current = read_update_status_file()
+        patch = {"trayVersion": TRAY_APP_VERSION}
+        if not current.get("agentVersion"):
+            patch["agentVersion"] = resolve_installed_agent_version()
+        write_update_status_patch(patch)
+    except Exception as e:
+        log_tray(f"Aviso ao sincronizar versão do Tray: {e}")
 
 def log_tray(msg):
     try:
@@ -230,7 +368,7 @@ def save_agent_env(config):
     json_path = get_config_json_path()
     structured = {
         "$schema": "./voron.config.schema.json",
-        "version": "2.0.0",
+        "version": resolve_installed_agent_version(),
         "gateway": {
             "url": config.get("CLOUD_GATEWAY_URL", "wss://voronapi.onrender.com/agent-tunnel"),
             "companyId": config.get("COMPANY_ID", "empresa-piloto-001"),
@@ -305,7 +443,8 @@ class AgentController:
         self.start_time = time.time()
         self.local_proc = None
         self._log_file_handle = None
-        self.version = "2.0.0"
+        self.version = resolve_installed_agent_version()
+        self.update_info = load_update_status_summary()
         self._lock = threading.Lock()
 
     def run_command(self, cmd_args):
@@ -558,6 +697,9 @@ class AgentController:
             return False, f"Falha ao conectar no Firebird:\n{e}"
 
     def update_health_cycle(self):
+        self.update_info = load_update_status_summary()
+        self.version = self.update_info.get("agent_version", self.version)
+
         if self.is_paused:
             self.status_text = "Agente Pausado"
             self.status_badge = "gray"
@@ -760,7 +902,14 @@ class VoronMainWindow(tk.Tk):
         title_box = tk.Frame(left_box, bg=C_SURFACE)
         title_box.pack(side=tk.LEFT)
         tk.Label(title_box, text="VORON", font=('Segoe UI', 13, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(anchor='w')
-        tk.Label(title_box, text="Agente Local & Gateway Sync", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE).pack(anchor='w')
+        self.lbl_hdr_subtitle = tk.Label(
+            title_box,
+            text=f"Agente v{self.controller.version} • Tray v{TRAY_APP_VERSION}",
+            font=('Segoe UI', 8),
+            fg=C_TEXT_MUTED,
+            bg=C_SURFACE
+        )
+        self.lbl_hdr_subtitle.pack(anchor='w')
 
         # Lado Direito: Status Pill + Botão de Pausar/Iniciar
         right_box = tk.Frame(header, bg=C_SURFACE)
@@ -904,8 +1053,10 @@ class VoronMainWindow(tk.Tk):
             title="Agente Local",
             lines=[
                 ("Execução:", "Supervisionado", "card_ag_mode"),
+                ("Versão / PID:", f"v{self.controller.version} • --", "card_ag_pid"),
                 ("Uptime:", "00h 00m", "card_ag_uptime"),
-                ("PID / Versão:", "-- / v2.0.0", "card_ag_pid"),
+                ("Última Atualiz.:", self.controller.update_info.get("last_updated_display", "--"), "card_ag_last_update"),
+                ("Última Verif.:", self.controller.update_info.get("last_checked_display", "--"), "card_ag_last_check"),
             ]
         )
 
@@ -1427,7 +1578,26 @@ class VoronMainWindow(tk.Tk):
                 fg=C_GREEN if is_act else C_AMBER if mode_str == "Pausado" else C_RED
             )
             self._metric_labels["card_ag_uptime"].configure(text=uptime_str)
-            self._metric_labels["card_ag_pid"].configure(text=f"PID {pid_str} / v{self.controller.version}")
+            self._metric_labels["card_ag_pid"].configure(text=f"v{self.controller.version} • PID {pid_str}")
+
+            upd = self.controller.update_info or {}
+            last_upd = upd.get("last_updated_display", "Instalação inicial")
+            last_chk = upd.get("last_checked_display", "Aguardando...")
+            state_txt = upd.get("update_state_text", "Pendente")
+            upd_color = C_AMBER if upd.get("has_update") else C_RED if upd.get("last_update_result") in ("rollback", "failed") else C_TEXT_MAIN
+
+            if "card_ag_last_update" in self._metric_labels:
+                self._metric_labels["card_ag_last_update"].configure(
+                    text=last_upd,
+                    fg=C_GREEN if upd.get("last_update_result") == "success" else upd_color
+                )
+            if "card_ag_last_check" in self._metric_labels:
+                self._metric_labels["card_ag_last_check"].configure(
+                    text=f"{last_chk} • {state_txt}",
+                    fg=C_AMBER if upd.get("has_update") else C_TEXT_MUTED
+                )
+            if hasattr(self, "lbl_hdr_subtitle"):
+                self.lbl_hdr_subtitle.configure(text=f"Agente v{self.controller.version} • Tray v{TRAY_APP_VERSION}")
 
     def _ui_logs_poll(self):
         log_path = os.path.join(LOGS_DIR, "agent.log")
@@ -1522,10 +1692,13 @@ class UnifiedVoronApp:
         self._stop_event = threading.Event()
         self.window = None
         self._ipc_sock = None
+        self._tray_only_exit = False
+        self._tray_swap_started = False
 
     def _build_tray_menu(self):
         return Menu(
-            item(lambda text: f"Voron: {self.controller.status_text}", lambda: None, enabled=False),
+            item(lambda text: f"Voron v{self.controller.version}: {self.controller.status_text}", lambda: None, enabled=False),
+            item(lambda text: f"Atualizado: {self.controller.update_info.get('last_updated_display', 'Instalação inicial')}", lambda: None, enabled=False),
             Menu.SEPARATOR,
             item("Abrir Painel do Voron", self.show_window, default=True),
             Menu.SEPARATOR,
@@ -1559,15 +1732,114 @@ class UnifiedVoronApp:
             try:
                 badge = self.controller.status_badge
                 self.icon.icon = get_tray_icon(badge)
-                self.icon.title = f"Voron: {self.controller.status_text}"
+                last_upd = self.controller.update_info.get("last_updated_display", "Instalação inicial")
+                title = f"Voron v{self.controller.version} — {self.controller.status_text}\nAtualizado: {last_upd}"
+                self.icon.title = title[:127]
             except Exception:
                 pass
+
+    def _check_pending_tray_update(self):
+        if self._tray_swap_started or not getattr(sys, "frozen", False):
+            return
+        try:
+            if os.path.exists(PENDING_TRAY_EXE):
+                age_sec = time.time() - os.path.getmtime(PENDING_TRAY_EXE)
+                size_bytes = os.path.getsize(PENDING_TRAY_EXE)
+                if age_sec > 2.0 and size_bytes > 1024 * 1024:
+                    log_tray("Detectado VoronTray.exe pendente em updates/pending. Iniciando self-update seguro...")
+                    self._schedule_pending_tray_swap()
+        except Exception as e:
+            log_tray(f"Aviso ao verificar update pendente do Tray: {e}")
+
+    def _schedule_pending_tray_swap(self):
+        if self._tray_swap_started:
+            return
+        if not getattr(sys, "frozen", False):
+            log_tray("Self-update do Tray ignorado (execucao nao-compilada).")
+            return
+        if not os.path.exists(PENDING_TRAY_EXE):
+            log_tray("Self-update do Tray cancelado: updates/pending/VoronTray.exe nao encontrado.")
+            return
+
+        self._tray_swap_started = True
+        current_pid = os.getpid()
+        target_exe = os.path.abspath(sys.executable)
+        swap_script = os.path.join(PENDING_TRAY_DIR, "swap-tray.ps1")
+
+        ps_content = f"""
+$ErrorActionPreference = 'SilentlyContinue'
+$oldPid = {current_pid}
+$pendingExe = '{PENDING_TRAY_EXE.replace("'", "''")}'
+$targetExe = '{target_exe.replace("'", "''")}'
+$baseDir = '{AGENT_DIR.replace("'", "''")}'
+$metaPath = '{PENDING_TRAY_META.replace("'", "''")}'
+$statusPath = '{UPDATE_STATUS_PATH.replace("'", "''")}'
+$pendingDir = '{PENDING_TRAY_DIR.replace("'", "''")}'
+
+for ($i = 0; $i -lt 30; $i++) {{
+    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 500
+}}
+Start-Sleep -Milliseconds 500
+
+if (Test-Path $pendingExe) {{
+    if (Test-Path $targetExe) {{
+        Copy-Item -Path $targetExe -Destination "$targetExe.bak" -Force -ErrorAction SilentlyContinue
+    }}
+    Move-Item -Path $pendingExe -Destination $targetExe -Force
+
+    $existing = @{{}}
+    if (Test-Path $statusPath) {{
+        try {{
+            $obj = (Get-Content -Path $statusPath -Raw -Encoding UTF8) | ConvertFrom-Json
+            foreach ($prop in $obj.PSObject.Properties) {{ $existing[$prop.Name] = $prop.Value }}
+        }} catch {{}}
+    }}
+    if (Test-Path $metaPath) {{
+        try {{
+            $meta = (Get-Content -Path $metaPath -Raw -Encoding UTF8) | ConvertFrom-Json
+            if ($meta.trayVersion) {{ $existing['trayVersion'] = [string]$meta.trayVersion }}
+            if ($meta.traySha256) {{ $existing['traySha256'] = [string]$meta.traySha256 }}
+            $existing['lastUpdatedAt'] = (Get-Date).ToUniversalTime().ToString('o')
+            $existing['lastUpdateResult'] = 'success'
+        }} catch {{}}
+    }}
+    try {{
+        $json = $existing | ConvertTo-Json -Depth 5
+        $tmpFile = "$statusPath.tmp"
+        [System.IO.File]::WriteAllText($tmpFile, $json, [System.Text.UTF8Encoding]::new($false))
+        Move-Item -Path $tmpFile -Destination $statusPath -Force
+    }} catch {{}}
+}}
+
+if (Test-Path $targetExe) {{
+    Start-Process -FilePath $targetExe -ArgumentList '--tray' -WorkingDirectory $baseDir
+}}
+Start-Sleep -Seconds 2
+Remove-Item -Path $pendingDir -Recurse -Force -ErrorAction SilentlyContinue
+"""
+        try:
+            os.makedirs(PENDING_TRAY_DIR, exist_ok=True)
+            with open(swap_script, "w", encoding="utf-8") as f:
+                f.write(ps_content)
+
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", swap_script],
+                cwd=AGENT_DIR,
+                creationflags=subprocess.CREATE_NO_WINDOW
+            )
+            log_tray("Script swap-tray.ps1 disparado na sessao do usuario. Fechando apenas o VoronTray...")
+            self.quit_tray_only()
+        except Exception as e:
+            self._tray_swap_started = False
+            log_tray(f"Erro ao agendar self-update do Tray: {e}")
 
     def background_health_loop(self):
         while not self._stop_event.is_set():
             try:
                 self.controller.update_health_cycle()
                 self.update_tray_icon()
+                self._check_pending_tray_update()
             except Exception as e:
                 log_tray(f"Erro no ciclo de saúde: {e}")
             time.sleep(3)
@@ -1577,14 +1849,61 @@ class UnifiedVoronApp:
             try:
                 conn, _ = self._ipc_sock.accept()
                 with conn:
-                    data = conn.recv(64).decode('utf-8', errors='ignore').strip()
+                    data = conn.recv(128).decode('utf-8', errors='ignore').strip()
                     if "SHOW" in data:
                         self.show_window()
+                    elif "APPLY_TRAY_UPDATE" in data:
+                        log_tray("Comando APPLY_TRAY_UPDATE recebido via IPC.")
+                        if getattr(sys, "frozen", False) and os.path.exists(PENDING_TRAY_EXE):
+                            try:
+                                conn.sendall(b"OK\n")
+                            except Exception:
+                                pass
+                            threading.Thread(target=self._schedule_pending_tray_swap, daemon=True).start()
+                        else:
+                            try:
+                                conn.sendall(b"IGNORED\n")
+                            except Exception:
+                                pass
             except Exception:
                 if self._stop_event.is_set():
                     break
 
+    def quit_tray_only(self):
+        log_tray("Encerrando somente a interface VoronTray (mantendo o Agente Node ativo)...")
+        self._tray_only_exit = True
+        self._stop_event.set()
+
+        if self._ipc_sock:
+            try:
+                self._ipc_sock.close()
+            except Exception:
+                pass
+            self._ipc_sock = None
+
+        if self.icon:
+            try:
+                self.icon.stop()
+            except Exception:
+                pass
+
+        if self.window:
+            try:
+                self.window.after(0, self.window.destroy)
+            except Exception:
+                pass
+
     def quit_app(self, icon=None, item=None):
+        if self._tray_only_exit:
+            self._stop_event.set()
+            if self._ipc_sock:
+                try:
+                    self._ipc_sock.close()
+                except Exception:
+                    pass
+                self._ipc_sock = None
+            return
+
         log_tray("Encerrando aplicativo unificado do Voron...")
         self._stop_event.set()
         self.controller.stop_local_process()
@@ -1630,7 +1949,8 @@ class UnifiedVoronApp:
             log_tray("VoronTray já está em execução na bandeja. Instância secundária encerrada.")
             return
 
-        log_tray(f"Inicializando UnifiedVoronApp (start_hidden={start_hidden})...")
+        log_tray(f"Inicializando UnifiedVoronApp v{TRAY_APP_VERSION} (start_hidden={start_hidden})...")
+        sync_tray_version_to_status_file()
         self.controller.kill_stray_agent_processes()
         self.controller.start_local_process()
         self.controller.update_health_cycle()
@@ -1644,10 +1964,11 @@ class UnifiedVoronApp:
         )
 
         # Inicialização do Ícone na Bandeja via run_detached
+        initial_title = f"Voron v{self.controller.version} — {self.controller.status_text}\nAtualizado: {self.controller.update_info.get('last_updated_display', 'Instalação inicial')}"
         self.icon = pystray.Icon(
             "voron_agent",
             get_tray_icon(self.controller.status_badge),
-            title=f"Voron: {self.controller.status_text}",
+            title=initial_title[:127],
             menu=self._build_tray_menu()
         )
         self.icon.run_detached()

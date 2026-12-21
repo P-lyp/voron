@@ -32,16 +32,85 @@ import {
   Save,
   Phone,
   MessageCircle,
+  Download,
+  ArrowUpCircle,
+  CheckSquare,
+  Square,
+  Loader2,
 } from 'lucide-react';
-import { CompanyDTO } from '@ai-db/shared';
+import {
+  AgentReleaseInfoDTO,
+  AgentUpdateProgressEnvelope,
+  BatchAgentUpdateResultDTO,
+  CompanyDTO,
+} from '@ai-db/shared';
 import { useAuth } from '../../context/useAuth.js';
 import { VoronLogo } from '../../components/VoronLogo.js';
 import {
   fetchAdminCompanies,
+  fetchAdminAgentRelease,
   createAdminCompany,
   testCompanyConnection,
   updateCompanyStatus,
+  triggerCompanyAgentUpdate,
+  triggerBatchAgentUpdate,
 } from '../../services/api.js';
+
+const ACTIVE_UPDATE_STAGES = new Set(['CHECKING', 'DOWNLOADING', 'VERIFYING', 'STAGING', 'APPLYING']);
+
+function isVersionNewer(remote?: string, current?: string): boolean {
+  if (!remote) return false;
+  if (!current || !current.trim()) return true;
+  const clean = (v: string) =>
+    v
+      .replace(/^[^\d]*/, '')
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const [rMaj = 0, rMin = 0, rPat = 0] = clean(remote);
+  const [cMaj = 0, cMin = 0, cPat = 0] = clean(current);
+  if (rMaj !== cMaj) return rMaj > cMaj;
+  if (rMin !== cMin) return rMin > cMin;
+  return rPat > cPat;
+}
+
+function formatShortDateTime(iso?: string | null): string {
+  if (!iso) return 'Sem registro';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'Sem registro';
+    return d.toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Sem registro';
+  }
+}
+
+function translateUpdateStage(progress: AgentUpdateProgressEnvelope): string {
+  switch (progress.stage) {
+    case 'CHECKING':
+      return 'Enviando comando';
+    case 'DOWNLOADING':
+      return progress.message || `Baixando (${progress.percent ?? 0}%)`;
+    case 'VERIFYING':
+      return 'Verificando integridade';
+    case 'STAGING':
+      return 'Preparando arquivos';
+    case 'APPLYING':
+      return 'Aplicando e reiniciando';
+    case 'SUCCESS':
+      return progress.message || `Atualizado para v${progress.targetVersion}`;
+    case 'ROLLED_BACK':
+      return 'Revertido para versão anterior';
+    case 'FAILED':
+      return progress.error || 'Falha na atualização';
+    default:
+      return 'Em espera';
+  }
+}
 
 // Lazy-load heavy configuration modal (119 KB) on demand (Vercel Best Practice: bundle-dynamic-imports)
 const CompanyConfigModal = React.lazy(() =>
@@ -163,6 +232,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
   // Status de teste rápido
   const [testStatus, setTestStatus] = useState<Record<string, { testing: boolean; result?: string }>>({});
 
+  // Gestão de Releases & Auto-Update em Frota
+  const [agentRelease, setAgentRelease] = useState<AgentReleaseInfoDTO | null>(null);
+  const [selectedSlugs, setSelectedSlugs] = useState<string[]>([]);
+  const [includeTrayUpdate, setIncludeTrayUpdate] = useState<boolean>(false);
+  const [updatingSlugMap, setUpdatingSlugMap] = useState<Record<string, boolean>>({});
+  const [isBatchUpdating, setIsBatchUpdating] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    detail?: string;
+  } | null>(null);
+
   const handleGenerateRandomToken = (slugCandidate?: string) => {
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
     let rand = '';
@@ -197,8 +278,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
   const loadCompanies = useCallback(async () => {
     setIsLoading(true);
     try {
-      const data = await fetchAdminCompanies();
+      const [data, releaseRes] = await Promise.all([
+        fetchAdminCompanies(),
+        fetchAdminAgentRelease().catch(() => ({ release: null })),
+      ]);
       setCompanies(data);
+      setAgentRelease(releaseRes.release);
     } catch (err) {
       console.error('Erro ao carregar empresas:', err);
     } finally {
@@ -206,11 +291,123 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
     }
   }, []);
 
+  const hasActiveUpdate = companies.some(
+    (c) => c.updateProgress && ACTIVE_UPDATE_STAGES.has(c.updateProgress.stage)
+  );
+
   useEffect(() => {
     loadCompanies();
-    const interval = setInterval(loadCompanies, 15000);
-    return () => clearInterval(interval);
   }, [loadCompanies]);
+
+  useEffect(() => {
+    const intervalMs = hasActiveUpdate ? 3000 : 15000;
+    const interval = setInterval(loadCompanies, intervalMs);
+    return () => clearInterval(interval);
+  }, [loadCompanies, hasActiveUpdate]);
+
+  const toggleSelectSlug = (slug: string) => {
+    setSelectedSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((s) => s !== slug) : [...prev, slug]
+    );
+  };
+
+  const isCompanyOutdated = useCallback(
+    (company: CompanyDTO) => {
+      if (!agentRelease?.version) return false;
+      const agentOut = !company.agentVersion || isVersionNewer(agentRelease.version, company.agentVersion);
+      const trayOut = Boolean(
+        includeTrayUpdate &&
+          agentRelease.tray?.version &&
+          (!company.trayVersion || isVersionNewer(agentRelease.tray.version, company.trayVersion))
+      );
+      return agentOut || trayOut;
+    },
+    [agentRelease, includeTrayUpdate]
+  );
+
+  const handleSelectOutdated = () => {
+    const outdatedSlugs = companies.filter((c) => isCompanyOutdated(c) && c.isOnline).map((c) => c.slug);
+    setSelectedSlugs(outdatedSlugs);
+  };
+
+  const handleUpdateSingleCompany = async (company: CompanyDTO) => {
+    if (!agentRelease?.version) return;
+    const outdated = isCompanyOutdated(company);
+    const label = includeTrayUpdate && agentRelease.tray ? `Agente v${agentRelease.version} + VoronTray` : `Agente v${agentRelease.version}`;
+    if (
+      !window.confirm(
+        `Enviar comando de atualização (${label}) para "${company.name}"?${
+          outdated ? '' : '\n\nEsta empresa já parece estar na versão mais recente (atualização forçada).'
+        }`
+      )
+    ) {
+      return;
+    }
+
+    setUpdatingSlugMap((prev) => ({ ...prev, [company.slug]: true }));
+    setBatchFeedback(null);
+    try {
+      const res = await triggerCompanyAgentUpdate(company.slug, {
+        includeTray: Boolean(includeTrayUpdate && agentRelease.tray?.downloadUrl),
+        force: !outdated,
+      });
+      setBatchFeedback({ type: 'success', text: res.message });
+      await loadCompanies();
+    } catch (err: any) {
+      setBatchFeedback({ type: 'error', text: err.message || 'Erro ao enviar atualização.' });
+    } finally {
+      setUpdatingSlugMap((prev) => ({ ...prev, [company.slug]: false }));
+    }
+  };
+
+  const runBatchUpdate = async (mode: 'selected' | 'allOutdated') => {
+    if (!agentRelease?.version) return;
+    const targetCount =
+      mode === 'selected'
+        ? selectedSlugs.length
+        : companies.filter((c) => isCompanyOutdated(c)).length;
+    if (targetCount === 0) return;
+
+    const withTray = Boolean(includeTrayUpdate && agentRelease.tray?.downloadUrl);
+    const confirmMsg =
+      mode === 'selected'
+        ? `Atualizar ${targetCount} empresa(s) selecionada(s) para v${agentRelease.version}${withTray ? ' (incluindo VoronTray)' : ''}?`
+        : `Atualizar todas as ${targetCount} empresa(s) desatualizada(s) para v${agentRelease.version}${withTray ? ' (incluindo VoronTray)' : ''}?\n\nLojas offline serão ignoradas agora e atualizarão no próximo boot.`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    setIsBatchUpdating(true);
+    setBatchFeedback(null);
+    try {
+      const result: BatchAgentUpdateResultDTO = await triggerBatchAgentUpdate({
+        slugs: mode === 'selected' ? selectedSlugs : undefined,
+        allOutdated: mode === 'allOutdated',
+        includeTray: withTray,
+        force: mode === 'selected',
+      });
+
+      const parts: string[] = [];
+      if (result.dispatched.length > 0) parts.push(`${result.dispatched.length} disparada(s)`);
+      if (result.skippedOffline.length > 0) parts.push(`${result.skippedOffline.length} offline`);
+      if (result.skippedUpToDate.length > 0) parts.push(`${result.skippedUpToDate.length} já atualizada(s)`);
+      if (result.failed.length > 0) parts.push(`${result.failed.length} com erro`);
+
+      setBatchFeedback({
+        type: result.failed.length > 0 && result.dispatched.length === 0 ? 'error' : 'success',
+        text: `Lote v${result.targetVersion}: ${parts.join(' • ') || 'nenhuma ação necessária'}.`,
+        detail:
+          result.failed.length > 0
+            ? result.failed.map((f) => `${f.slug}: ${f.error}`).join(' | ')
+            : undefined,
+      });
+      if (mode === 'selected') setSelectedSlugs([]);
+      await loadCompanies();
+    } catch (err: any) {
+      setBatchFeedback({ type: 'error', text: err.message || 'Erro no disparo em lote.' });
+    } finally {
+      setIsBatchUpdating(false);
+    }
+  };
 
   const handleCreateCompany = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -492,6 +689,132 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
           );
         })()}
 
+        {/* Barra de Gestão de Releases e Atualização da Frota */}
+        {agentRelease && (
+          <section className="bg-white rounded-2xl p-4 sm:p-5 border border-stone-200/80 shadow-xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="text-xs font-bold text-[#0f291e] uppercase tracking-wider">
+                    Versão publicada
+                  </span>
+                  <span className="font-mono text-sm font-bold text-emerald-900 tabular-nums">
+                    Agente v{agentRelease.version}
+                  </span>
+                  {agentRelease.tray && (
+                    <span className="font-mono text-xs font-semibold text-stone-600 tabular-nums">
+                      • Tray v{agentRelease.tray.version}
+                    </span>
+                  )}
+                </div>
+                {(() => {
+                  const outdatedCount = companies.filter((c) => isCompanyOutdated(c)).length;
+                  const upToDateCount = companies.length - outdatedCount;
+                  return (
+                    <p className="text-xs text-stone-500 tabular-nums">
+                      <span className="font-semibold text-emerald-700">{upToDateCount} atualizada(s)</span>
+                      {' • '}
+                      <span className={outdatedCount > 0 ? 'font-semibold text-amber-700' : ''}>
+                        {outdatedCount} pendente(s)
+                      </span>
+                      {hasActiveUpdate && (
+                        <span className="ml-2 font-semibold text-emerald-800">
+                          • Atualização em andamento
+                        </span>
+                      )}
+                    </p>
+                  );
+                })()}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {agentRelease.tray && (
+                  <label className="inline-flex items-center gap-2 px-3 rounded-xl bg-stone-50 text-xs font-semibold text-stone-700 cursor-pointer select-none min-h-[44px] active:scale-95 transition-transform">
+                    <input
+                      type="checkbox"
+                      checked={includeTrayUpdate}
+                      onChange={(e) => setIncludeTrayUpdate(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-800 rounded"
+                    />
+                    <span>Incluir VoronTray</span>
+                  </label>
+                )}
+
+                {agentRelease.installerUrl && (
+                  <a
+                    href={agentRelease.installerUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold text-stone-700 bg-stone-100 hover:bg-stone-200/80 active:scale-95 transition-all min-h-[44px]"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar instalador</span>
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSelectOutdated}
+                  disabled={companies.filter((c) => isCompanyOutdated(c) && c.isOnline).length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold text-stone-700 border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-40 active:scale-95 transition-all min-h-[44px] cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>Selecionar pendentes</span>
+                </button>
+
+                {selectedSlugs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => runBatchUpdate('selected')}
+                    disabled={isBatchUpdating}
+                    className="inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold text-white bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 active:scale-95 transition-all min-h-[44px] cursor-pointer"
+                  >
+                    {isBatchUpdating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpCircle className="w-3.5 h-3.5" />}
+                    <span>Atualizar selecionadas ({selectedSlugs.length})</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => runBatchUpdate('allOutdated')}
+                  disabled={isBatchUpdating || companies.filter((c) => isCompanyOutdated(c)).length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-bold text-amber-950 bg-amber-100 hover:bg-amber-200 disabled:opacity-40 active:scale-95 transition-all min-h-[44px] cursor-pointer"
+                >
+                  {isBatchUpdating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpCircle className="w-3.5 h-3.5" />}
+                  <span>
+                    Atualizar todas pendentes ({companies.filter((c) => isCompanyOutdated(c)).length})
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {batchFeedback && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs flex items-start justify-between gap-2 ${
+                  batchFeedback.type === 'error'
+                    ? 'bg-rose-50 text-rose-800'
+                    : 'bg-emerald-50 text-emerald-900'
+                }`}
+              >
+                <div>
+                  <p className="font-semibold">{batchFeedback.text}</p>
+                  {batchFeedback.detail && (
+                    <p className="text-[11px] mt-0.5 opacity-85">{batchFeedback.detail}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBatchFeedback(null)}
+                  className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg hover:bg-black/5 cursor-pointer"
+                  aria-label="Fechar aviso"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Lista de Empresas */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
@@ -520,14 +843,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
                 const primaryToken = company.tokens?.[0]?.token || (company.slug === 'empresa-piloto-001' ? 'token-secreto-agente-001' : '');
                 const isRevealed = !!showTokenMap[company.slug];
                 const isCopied = !!copiedMap[company.slug];
+                const isSelected = selectedSlugs.includes(company.slug);
+                const outdated = isCompanyOutdated(company);
+                const updProgress = company.updateProgress;
+                const isUpdatingNow =
+                  !!updatingSlugMap[company.slug] ||
+                  Boolean(updProgress && ACTIVE_UPDATE_STAGES.has(updProgress.stage));
 
                 return (
                   <div
                     key={company.id || company.slug}
-                    className="bg-white rounded-2xl p-5 border border-stone-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-emerald-700/30 transition-all"
+                    className={`bg-white rounded-2xl p-5 border shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 transition-all ${
+                      isSelected ? 'border-emerald-700/60 bg-emerald-50/20' : 'border-stone-200/80 hover:border-emerald-700/30'
+                    }`}
                   >
                     {/* Informações da Empresa */}
-                    <div className="flex items-start space-x-3.5 min-w-0">
+                    <div className="flex items-start space-x-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectSlug(company.slug)}
+                        className="min-w-[44px] min-h-[44px] -ml-2 -mt-1 flex items-center justify-center rounded-xl text-stone-400 hover:text-emerald-800 hover:bg-stone-100 active:scale-95 transition-all shrink-0 cursor-pointer"
+                        aria-label={`Selecionar ${company.name}`}
+                      >
+                        {isSelected ? (
+                          <CheckSquare className="w-5 h-5 text-emerald-800" />
+                        ) : (
+                          <Square className="w-5 h-5" />
+                        )}
+                      </button>
+
                       <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#0f3928] to-[#1e5841] text-[#c0ecd6] flex items-center justify-center font-bold text-sm shrink-0">
                         {company.name.slice(0, 2).toUpperCase()}
                       </div>
@@ -603,6 +947,75 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
                         <p className="text-xs text-stone-500 mt-0.5">
                           ID: <span className="font-mono text-stone-700 font-medium">{company.slug}</span>
                         </p>
+
+                        {/* Telemetria limpa de versão e última atualização (tipografia direta, sem excesso de pílulas) */}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs tabular-nums">
+                          <span className="text-stone-600">
+                            Agente:{' '}
+                            <strong
+                              className={`font-mono ${
+                                outdated
+                                  ? 'text-amber-700'
+                                  : company.agentVersion
+                                  ? 'text-emerald-800'
+                                  : 'text-stone-400'
+                              }`}
+                            >
+                              {company.agentVersion ? `v${company.agentVersion}` : 'não reportada'}
+                            </strong>
+                            {outdated && agentRelease?.version && (
+                              <span className="ml-1 text-amber-700 font-semibold">
+                                → v{agentRelease.version}
+                              </span>
+                            )}
+                          </span>
+
+                          {company.trayVersion && (
+                            <span className="text-stone-600">
+                              Tray: <strong className="font-mono text-stone-800">v{company.trayVersion}</strong>
+                            </span>
+                          )}
+
+                          <span className="text-stone-500">
+                            Atualizado:{' '}
+                            <strong className="text-stone-700 font-medium">
+                              {formatShortDateTime(company.agentLastUpdatedAt)}
+                            </strong>
+                          </span>
+                        </div>
+
+                        {/* Progresso ao vivo do auto-update */}
+                        {updProgress && (
+                          <div className="mt-2 space-y-1 max-w-md">
+                            <div className="flex items-center justify-between text-[11px] font-semibold">
+                              <span
+                                className={
+                                  updProgress.stage === 'FAILED' || updProgress.stage === 'ROLLED_BACK'
+                                    ? 'text-rose-700'
+                                    : updProgress.stage === 'SUCCESS'
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-800'
+                                }
+                              >
+                                {translateUpdateStage(updProgress)}
+                              </span>
+                              {typeof updProgress.percent === 'number' &&
+                                ACTIVE_UPDATE_STAGES.has(updProgress.stage) && (
+                                  <span className="font-mono text-stone-500 tabular-nums">
+                                    {updProgress.percent}%
+                                  </span>
+                                )}
+                            </div>
+                            {ACTIVE_UPDATE_STAGES.has(updProgress.stage) && (
+                              <div className="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-700 transition-all duration-300"
+                                  style={{ width: `${Math.max(8, updProgress.percent ?? 10)}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {/* Badges de Resumo das Regras */}
                         <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
@@ -724,6 +1137,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToApp }) =
                             ? 'Renovar Prazo'
                             : 'Acesso & Validade'}
                         </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateSingleCompany(company)}
+                        disabled={!company.isOnline || isUpdatingNow || !agentRelease?.version}
+                        className={`inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold active:scale-95 transition-all min-h-[44px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                          outdated && company.isOnline
+                            ? 'bg-amber-100 hover:bg-amber-200 text-amber-950'
+                            : 'bg-stone-100 hover:bg-stone-200/80 text-stone-700'
+                        }`}
+                        title={
+                          !company.isOnline
+                            ? 'Agente offline'
+                            : outdated
+                            ? `Atualizar para v${agentRelease?.version}`
+                            : 'Reenviar atualização para esta empresa'
+                        }
+                      >
+                        {isUpdatingNow ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ArrowUpCircle className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isUpdatingNow ? 'Atualizando...' : 'Atualizar'}</span>
                       </button>
 
                       <button

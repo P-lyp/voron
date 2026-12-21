@@ -20,6 +20,8 @@ import {
   ErpFormaPagamentoDTO,
   ErpCaixaDTO,
   ErpTipoDocumentoDTO,
+  AgentReleaseInfoDTO,
+  BatchAgentUpdateResultDTO,
 } from '@ai-db/shared';
 import { supabase } from './supabase.js';
 import { isDemoContext } from '../demo/demoMode.js';
@@ -410,6 +412,49 @@ export async function testCompanyConnection(slug: string) {
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Falha no teste de conexão');
+  }
+  return res.json();
+}
+
+export async function fetchAdminAgentRelease(): Promise<{ release: AgentReleaseInfoDTO | null }> {
+  const res = await authFetch(`${API_BASE}/admin/agent-release`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao consultar versão publicada do agente');
+  }
+  return res.json();
+}
+
+export async function triggerCompanyAgentUpdate(
+  slug: string,
+  options?: { includeTray?: boolean; force?: boolean }
+): Promise<{ success: boolean; message: string; targetVersion: string; includeTray: boolean }> {
+  const res = await authFetch(`${API_BASE}/admin/companies/${encodeURIComponent(slug)}/update-agent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options || {}),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao enviar comando de atualização');
+  }
+  return res.json();
+}
+
+export async function triggerBatchAgentUpdate(payload: {
+  slugs?: string[];
+  allOutdated?: boolean;
+  includeTray?: boolean;
+  force?: boolean;
+}): Promise<BatchAgentUpdateResultDTO> {
+  const res = await authFetch(`${API_BASE}/admin/agents/update-batch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao disparar atualização em lote');
   }
   return res.json();
 }

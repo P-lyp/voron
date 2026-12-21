@@ -29,7 +29,7 @@ function resolveInstalledAgentVersion(configVersion?: string): string {
     }
   }
 
-  return configVersion || process.env.AGENT_VERSION || '3.1.0';
+  return configVersion || process.env.AGENT_VERSION || '3.2.0';
 }
 
 const config = loadVoronConfig();
@@ -66,27 +66,48 @@ const tunnel = new AgentTunnel({
   companyId,
   agentToken,
   agentVersion: AGENT_VERSION,
+  getTelemetry: () => {
+    const status = AgentUpdater.readUpdateStatus();
+    return {
+      trayVersion: status.trayVersion,
+      lastUpdatedAt: status.lastUpdatedAt,
+    };
+  },
 });
 
 async function runUpdateCheck(): Promise<void> {
   try {
     console.log('[Voron Updater] Verificando integridade e atualizacoes com a nuvem...');
+    const localStatus = AgentUpdater.readUpdateStatus();
+    const trayExePath = path.join(AgentUpdater.resolveAgentBaseDir(), 'VoronTray.exe');
+    const localTraySha256 = AgentUpdater.computeFileSha256(trayExePath);
+
     const updateInfo = await AgentUpdater.checkUpdate({
       gatewayUrl,
       companyId,
       agentToken,
       currentVersion: AGENT_VERSION,
+      currentTrayVersion: localStatus.trayVersion,
+      currentTraySha256: localTraySha256,
     });
 
-    if (updateInfo && updateInfo.hasUpdate) {
-      console.log(`[Voron Updater] Nova versao disponivel: v${updateInfo.latest} (versao instalada: v${AGENT_VERSION})`);
+    AgentUpdater.recordUpdateCheck(updateInfo);
+
+    if (updateInfo && (updateInfo.hasUpdate || updateInfo.trayHasUpdate)) {
+      console.log(
+        `[Voron Updater] Atualizacao disponivel: Agente v${updateInfo.latest} (instalado: v${AGENT_VERSION})` +
+          (updateInfo.trayHasUpdate && updateInfo.tray ? ` | VoronTray v${updateInfo.tray.version}` : '')
+      );
       if (updateInfo.changelog && updateInfo.changelog.length > 0) {
         console.log(`Novidades: \n  - ${updateInfo.changelog.join('\n  - ')}`);
       }
 
       const autoUpdateEnabled = process.env.AUTO_UPDATE !== 'false';
       if (autoUpdateEnabled || updateInfo.isMandatory) {
-        console.log('[Voron Updater] Disparando atualizacao automatica programada...');
+        const includeTray = Boolean(updateInfo.trayHasUpdate && updateInfo.tray?.downloadUrl);
+        console.log(
+          `[Voron Updater] Disparando atualizacao automatica programada${includeTray ? ' (incluindo VoronTray)' : ''}...`
+        );
         await AgentUpdater.executeUpdate(
           {
             correlationId: `sched_${Date.now()}`,
@@ -94,12 +115,18 @@ async function runUpdateCheck(): Promise<void> {
             targetVersion: updateInfo.latest,
             downloadUrl: updateInfo.downloadUrl || '/api/agent/update/download',
             sha256: updateInfo.sha256 || '',
+            includeTray,
+            trayVersion: includeTray ? updateInfo.tray?.version : undefined,
+            trayDownloadUrl: includeTray ? updateInfo.tray?.downloadUrl : undefined,
+            traySha256: includeTray ? updateInfo.tray?.sha256 : undefined,
           },
           {
             gatewayUrl,
             companyId,
             agentToken,
             currentVersion: AGENT_VERSION,
+            currentTrayVersion: localStatus.trayVersion,
+            currentTraySha256: localTraySha256,
           },
           (progress) => {
             console.log(`[Progresso de Atualizacao] ${progress.stage} (${progress.percent ?? 0}%) | ${progress.message ?? ''}`);

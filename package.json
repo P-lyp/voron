@@ -1,6 +1,6 @@
 {
   "name": "ai-db-workspace",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "workspaces": [
     "shared",
@@ -17,7 +17,12 @@
     "mobile:build": "npm --workspace=mobile run build",
     "package:agent": "tsx scripts/package-agent.ts",
     "build:installer": "\"C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe\" agent/installer.iss",
-    "release:agent": "tsx scripts/release-agent.ts"
+    "release:agent": "tsx scripts/release-agent.ts",
+    "release": "tsx scripts/release-agent.ts patch",
+    "release:minor": "tsx scripts/release-agent.ts minor",
+    "release:major": "tsx scripts/release-agent.ts major",
+    "release:node": "tsx scripts/release-agent.ts patch --no-tray --no-installer",
+    "release:tray": "tsx scripts/release-agent.ts patch --with-tray --with-installer"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

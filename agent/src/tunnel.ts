@@ -14,6 +14,7 @@ export interface TunnelOptions {
   agentToken: string;
   agentVersion?: string;
   heartbeatIntervalMs?: number;
+  getTelemetry?: () => { trayVersion?: string; lastUpdatedAt?: string };
 }
 
 export class AgentTunnel {
@@ -64,14 +65,23 @@ export class AgentTunnel {
     }
 
     const version = this.options.agentVersion || process.env.AGENT_VERSION || '2.0.0';
+    const telemetry = this.options.getTelemetry?.() || {};
     console.log(`Conectando ao Gateway em nuvem: ${targetGatewayUrl} (Voron - Agente Local v${version})...`);
 
+    const wsHeaders: Record<string, string> = {
+      'x-company-id': this.options.companyId,
+      'x-agent-token': this.options.agentToken,
+      'x-agent-version': version,
+    };
+    if (telemetry.trayVersion) {
+      wsHeaders['x-tray-version'] = telemetry.trayVersion;
+    }
+    if (telemetry.lastUpdatedAt) {
+      wsHeaders['x-agent-last-updated'] = telemetry.lastUpdatedAt;
+    }
+
     this.ws = new WebSocket(targetGatewayUrl, {
-      headers: {
-        'x-company-id': this.options.companyId,
-        'x-agent-token': this.options.agentToken,
-        'x-agent-version': version,
-      },
+      headers: wsHeaders,
     });
 
     this.ws.on('open', () => {
@@ -129,11 +139,14 @@ export class AgentTunnel {
 
     this.heartbeatTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        const telemetry = this.options.getTelemetry?.() || {};
         const ping: HeartbeatMessage = {
           type: 'HEARTBEAT',
           companyId: this.options.companyId,
           timestamp: Date.now(),
           version,
+          trayVersion: telemetry.trayVersion,
+          lastUpdatedAt: telemetry.lastUpdatedAt,
         };
         this.ws.send(JSON.stringify(ping));
       }
