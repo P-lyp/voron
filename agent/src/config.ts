@@ -24,7 +24,7 @@ export interface VoronConfig {
 }
 
 export const DEFAULT_CONFIG: VoronConfig = {
-  version: '3.2.0',
+  version: '3.3.0',
   gateway: {
     url: 'wss://voronapi.onrender.com/agent-tunnel',
     companyId: 'empresa-piloto-001',
@@ -108,7 +108,7 @@ export function loadVoronConfig(): VoronConfig {
 
   // Garante versão semântica 1.0.0 como string
   if (!config.version || typeof config.version !== 'string' || !config.version.includes('.')) {
-    config.version = '3.2.0';
+    config.version = '3.3.0';
   }
 
   // Normalização do Gateway

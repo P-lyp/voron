@@ -5,7 +5,9 @@ import json
 import re
 import socket
 import shutil
+import ctypes
 import urllib.request
+import urllib.parse
 import subprocess
 import threading
 import datetime
@@ -13,7 +15,8 @@ from PIL import Image, ImageTk, ImageDraw
 import pystray
 from pystray import MenuItem as item, Menu
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox
+import customtkinter as ctk
 
 try:
     import psutil
@@ -59,7 +62,7 @@ try:
 except Exception:
     pass
 
-TRAY_APP_VERSION = "3.2.0"
+TRAY_APP_VERSION = "3.3.0"
 
 SERVICE_NAMES = ("VoronAgentService", "Voron-Agent-Service", "AIDBAgentService")
 _voron_service_exe = os.path.join(AGENT_DIR, "Voron-Agent-Service.exe")
@@ -805,51 +808,181 @@ class AgentController:
         secs = elapsed % 60
         return f"{hrs:02d}h {mins:02d}m {secs:02d}s"
 
+    def check_remote_update_now(self):
+        """Consulta manualmente o servidor por atualizacoes do Agente Node e VoronTray."""
+        cfg = load_agent_env()
+        gateway_url = cfg.get("CLOUD_GATEWAY_URL", "wss://voronapi.onrender.com/agent-tunnel").strip()
+        company_id = cfg.get("COMPANY_ID", "empresa-piloto-001")
+        agent_token = cfg.get("AGENT_TOKEN", "")
+
+        if gateway_url.startswith("ws://") and not any(h in gateway_url for h in ["localhost", "127.0.0.1"]):
+            gateway_url = "wss://" + gateway_url[5:]
+        elif gateway_url.startswith("wss://") and any(h in gateway_url for h in ["localhost", "127.0.0.1"]):
+            gateway_url = "ws://" + gateway_url[6:]
+
+        http_url = gateway_url.replace("wss://", "https://").replace("ws://", "http://")
+        base_url = http_url.split("/agent-tunnel")[0] if "/agent-tunnel" in http_url else self.backend_url
+
+        current_ver = resolve_installed_agent_version()
+        params = urllib.parse.urlencode({
+            "current": current_ver,
+            "trayCurrent": TRAY_APP_VERSION,
+        })
+        target_url = f"{base_url}/api/agent/update/version?{params}"
+
+        try:
+            req = urllib.request.Request(
+                target_url,
+                headers={
+                    "User-Agent": f"VoronTray/{TRAY_APP_VERSION}",
+                    "x-company-id": company_id,
+                    "x-agent-token": agent_token,
+                    "x-agent-version": current_ver,
+                    "x-tray-version": TRAY_APP_VERSION,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+
+            latest = str(data.get("latest") or current_ver)
+            has_update = bool(data.get("hasUpdate"))
+            tray_has_update = bool(data.get("trayHasUpdate"))
+            tray_info = data.get("tray") or {}
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+            patch = {
+                "lastCheckedAt": now_iso,
+                "latestAvailable": latest,
+                "hasUpdate": has_update,
+                "trayHasUpdate": tray_has_update,
+            }
+            if tray_info.get("version"):
+                patch["latestTrayAvailable"] = str(tray_info["version"])
+            write_update_status_patch(patch)
+            self.update_info = load_update_status_summary()
+            self.version = self.update_info.get("agent_version", current_ver)
+
+            if has_update or tray_has_update:
+                parts = []
+                if has_update:
+                    parts.append(f"Agente v{latest}")
+                if tray_has_update and tray_info.get("version"):
+                    parts.append(f"Tray v{tray_info['version']}")
+                return True, f"Nova versao disponivel ({', '.join(parts)}) — sera aplicada pelo agente."
+            return True, f"Atualizado na ultima versao (v{current_ver})."
+        except Exception as e:
+            return False, f"Nao foi possivel verificar agora: {e}"
+
 # ==============================================================================
-# INTERFACE GRÁFICA UNIFICADA VORON (APPLE HIG & MATERIAL 3 DESIGN)
+# INTERFACE GRÁFICA UNIFICADA VORON (CUSTOMTKINTER — OBSIDIAN EMERALD)
 # ==============================================================================
 
-# Tokens de Cores Modernos
-C_BG_APP = "#0a0e17"        # Fundo Obsidian profundo
-C_SURFACE = "#111827"       # Superfície de cartões elevados
-C_SURFACE_HOVER = "#1f293d" # Hover em superfícies
-C_SURFACE_INPUT = "#0f172a" # Inputs e campos de texto
-C_BORDER = "#1f2937"        # Borda sutil de contenção
-C_BORDER_FOCUS = "#38bdf8"  # Borda de foco vibrante
-C_TEXT_MAIN = "#f8fafc"     # Texto primário de alto contraste
-C_TEXT_MUTED = "#94a3b8"    # Texto secundário suave
-C_ACCENT = "#6366f1"        # Roxo/Índigo assinatura Voron
-C_ACCENT_HOVER = "#4f46e5"  # Hover do botão de ação
-C_GREEN = "#10b981"         # Verde Status Online
-C_AMBER = "#f59e0b"         # Amarelo Aviso/Conectando
-C_RED = "#ef4444"           # Vermelho Erro/Offline
-C_GRAY = "#64748b"          # Cinza Neutro / Pausado
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("green")
 
-class VoronMainWindow(tk.Tk):
+# Paleta Oficial Voron Obsidian Emerald
+C_BG_APP = "#090e0d"        # Fundo principal escuro com leve tom esmeralda
+C_SURFACE = "#111917"       # Cartões e superfícies elevadas
+C_SURFACE_ALT = "#16221f"   # Botões secundários e superfícies tonais
+C_SURFACE_HOVER = "#1e2f2b" # Hover sutil em superfícies
+C_INPUT_BG = "#0c1311"      # Fundo dos campos de entrada
+C_BORDER = "#1e2d28"        # Contorno discreto de superfícies
+C_INPUT_BORDER = "#273b35"  # Borda nítida de inputs
+C_CONSOLE_BG = "#070c0b"    # Fundo do console de logs
+
+C_TEXT_MAIN = "#f1f5f4"     # Texto primário
+C_TEXT_MUTED = "#8ea39c"    # Texto secundário
+C_TEXT_DIM = "#61756e"      # Notas discretas de rodapé
+
+C_ACCENT = "#059669"        # Ação primária Voron (Esmeralda)
+C_ACCENT_HOVER = "#047857"  # Hover da ação primária
+
+C_GREEN = "#10b981"
+C_GREEN_SOFT = "#0b281f"
+C_GREEN_TEXT = "#34d399"
+
+C_AMBER = "#f59e0b"
+C_AMBER_SOFT = "#2a1f0a"
+C_AMBER_TEXT = "#fbbf24"
+
+C_RED = "#ef4444"
+C_RED_SOFT = "#2c1215"
+C_RED_TEXT = "#f87171"
+
+C_GRAY = "#64748b"
+C_GRAY_SOFT = "#1a2224"
+
+FONT_FAMILY = "Segoe UI"
+
+
+def enable_windows_dark_titlebar(window):
+    """Ativa barra de título escura nativa no Windows 10/11 via DWM API."""
+    if sys.platform != "win32":
+        return
+    try:
+        window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
+        if not hwnd:
+            hwnd = window.winfo_id()
+        value = ctypes.c_int(1)
+        for attr in (20, 19):
+            res = ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
+            )
+            if res == 0:
+                break
+    except Exception:
+        pass
+
+
+def load_rounded_logo_pil(size=40):
+    """Carrega a logo oficial com máscara squircle anti-aliased (sem quadrado branco duro)."""
+    png = get_asset_path("voron_tray_online_64.png") or get_asset_path("voron_tray.png")
+    if png and os.path.exists(png):
+        try:
+            scale = 4
+            hi = size * scale
+            raw = Image.open(png).convert("RGBA").resize((hi, hi), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (hi, hi), 0)
+            draw = ImageDraw.Draw(mask)
+            draw.rounded_rectangle((0, 0, hi - 1, hi - 1), radius=int(hi * 0.26), fill=255)
+            out = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+            out.paste(raw, (0, 0), mask)
+            return out.resize((size, size), Image.Resampling.LANCZOS)
+        except Exception as e:
+            log_tray(f"Aviso ao carregar logo arredondada: {e}")
+    return create_fallback_voron_icon("green").resize((size, size), Image.Resampling.LANCZOS)
+
+
+class VoronMainWindow(ctk.CTk):
     def __init__(self, controller: AgentController, start_hidden=True, on_hide_callback=None, on_quit_callback=None):
         super().__init__()
         if start_hidden:
             self.withdraw()
+
         self.controller = controller
         self.on_hide_callback = on_hide_callback
         self.on_quit_callback = on_quit_callback
 
-        self.title("Voron - Painel do Agente Local")
-        self.geometry("860x640")
-        self.minsize(780, 580)
-        self.configure(bg=C_BG_APP)
+        self.title("Voron — Agente Local")
+        self.geometry("880x630")
+        self.minsize(800, 560)
+        self.configure(fg_color=C_BG_APP)
 
-        # Intercepta o clique no 'X' para minimizar na bandeja
+        # Intercepta clique no 'X' para minimizar silenciosamente na bandeja
         self.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
 
         self._setup_window_icons()
-        self._setup_styles()
         self._build_header()
-        self._build_tabs()
+        self._build_navigation_and_pages()
+        self._apply_dark_titlebar()
 
-        # Inicia loops de atualização da UI
-        self.after(1000, self._ui_health_poll)
-        self.after(500, self._ui_logs_poll)
+        # Loops de atualização da interface
+        self.after(900, self._ui_health_poll)
+        self.after(600, self._ui_logs_poll)
+
+    def _apply_dark_titlebar(self):
+        enable_windows_dark_titlebar(self)
 
     def _setup_window_icons(self):
         ico = get_asset_path("voron_tray.ico")
@@ -868,569 +1001,806 @@ class VoronMainWindow(tk.Tk):
             except Exception:
                 pass
 
-    def _setup_styles(self):
-        self.style = ttk.Style(self)
-        try:
-            self.style.theme_use('clam')
-        except Exception:
-            pass
-
-        self.style.configure(".", background=C_BG_APP, foreground=C_TEXT_MAIN, font=('Segoe UI', 9))
-        self.style.configure("TFrame", background=C_BG_APP)
-        self.style.configure("TLabel", background=C_BG_APP, foreground=C_TEXT_MAIN, font=('Segoe UI', 9))
-
+    # --------------------------------------------------------------------------
+    # CABEÇALHO UNIFICADO
+    # --------------------------------------------------------------------------
     def _build_header(self):
-        # Header translúcido com estilo Apple HIG
-        header = tk.Frame(self, bg=C_SURFACE, height=72, highlightthickness=1, highlightbackground=C_BORDER)
-        header.pack(fill=tk.X, side=tk.TOP)
+        header = ctk.CTkFrame(self, fg_color=C_SURFACE, corner_radius=0, height=72)
+        header.pack(fill="x", side="top")
         header.pack_propagate(False)
 
-        left_box = tk.Frame(header, bg=C_SURFACE)
-        left_box.pack(side=tk.LEFT, padx=16, pady=12)
+        inner = ctk.CTkFrame(header, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=20, pady=12)
 
-        # Ícone do Corvo Voron (Squircle)
-        png = get_asset_path("voron_tray_online_64.png") or get_asset_path("voron_tray.png")
-        if png and os.path.exists(png):
-            try:
-                h_img = Image.open(png).resize((44, 44), Image.Resampling.LANCZOS)
-                self._hdr_logo = ImageTk.PhotoImage(h_img)
-                lbl_icon = tk.Label(left_box, image=self._hdr_logo, bg=C_SURFACE)
-                lbl_icon.pack(side=tk.LEFT, padx=(0, 12))
-            except Exception:
-                pass
+        # Esquerda: Logo squircle + Título + Versões
+        left_box = ctk.CTkFrame(inner, fg_color="transparent")
+        left_box.pack(side="left")
 
-        title_box = tk.Frame(left_box, bg=C_SURFACE)
-        title_box.pack(side=tk.LEFT)
-        tk.Label(title_box, text="VORON", font=('Segoe UI', 13, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(anchor='w')
-        self.lbl_hdr_subtitle = tk.Label(
+        logo_pil = load_rounded_logo_pil(40)
+        self._hdr_logo = ctk.CTkImage(light_image=logo_pil, dark_image=logo_pil, size=(40, 40))
+        ctk.CTkLabel(left_box, image=self._hdr_logo, text="").pack(side="left", padx=(0, 12))
+
+        title_box = ctk.CTkFrame(left_box, fg_color="transparent")
+        title_box.pack(side="left")
+        ctk.CTkLabel(
             title_box,
-            text=f"Agente v{self.controller.version} • Tray v{TRAY_APP_VERSION}",
-            font=('Segoe UI', 8),
-            fg=C_TEXT_MUTED,
-            bg=C_SURFACE
+            text="VORON",
+            font=(FONT_FAMILY, 16, "bold"),
+            text_color=C_TEXT_MAIN,
+            height=20,
+        ).pack(anchor="w")
+        self.lbl_hdr_subtitle = ctk.CTkLabel(
+            title_box,
+            text=f"Agente v{self.controller.version}  •  Tray v{TRAY_APP_VERSION}",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_MUTED,
+            height=16,
         )
-        self.lbl_hdr_subtitle.pack(anchor='w')
+        self.lbl_hdr_subtitle.pack(anchor="w", pady=(1, 0))
 
-        # Lado Direito: Status Pill + Botão de Pausar/Iniciar
-        right_box = tk.Frame(header, bg=C_SURFACE)
-        right_box.pack(side=tk.RIGHT, padx=16, pady=12)
+        # Direita: Status Pill + Reiniciar + Pausar/Iniciar
+        right_box = ctk.CTkFrame(inner, fg_color="transparent")
+        right_box.pack(side="right")
 
-        # Badge dinâmico de status
-        self.status_pill_frame = tk.Frame(right_box, bg="#1e293b", padx=12, pady=6, highlightthickness=1, highlightbackground=C_BORDER)
-        self.status_pill_frame.pack(side=tk.LEFT, padx=(0, 12))
-
-        self.lbl_status_dot = tk.Label(self.status_pill_frame, text="●", font=('Segoe UI', 10, 'bold'), fg=C_AMBER, bg="#1e293b")
-        self.lbl_status_dot.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.lbl_status_text = tk.Label(self.status_pill_frame, text="Iniciando...", font=('Segoe UI', 9, 'bold'), fg=C_TEXT_MAIN, bg="#1e293b")
-        self.lbl_status_text.pack(side=tk.LEFT)
-
-        # Botão de Ação Rápida (Pausar / Iniciar Agente - Área de toque >= 44px)
-        self.btn_pause_toggle = tk.Button(
+        self.status_pill_frame = ctk.CTkFrame(
             right_box,
-            text="⏸ Pausar Agente",
-            font=('Segoe UI', 9, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg="#1e293b",
-            activebackground=C_SURFACE_HOVER,
-            activeforeground=C_TEXT_MAIN,
-            relief=tk.FLAT,
-            padx=14,
-            pady=8,
-            cursor="hand2",
-            command=self._toggle_pause
+            fg_color=C_AMBER_SOFT,
+            corner_radius=999,
+            height=34,
         )
-        self.btn_pause_toggle.pack(side=tk.LEFT)
+        self.status_pill_frame.pack(side="left", padx=(0, 10))
 
-    def _build_tabs(self):
-        # Barra de Navegação Segmentada (Apple HIG Tabs)
-        nav_frame = tk.Frame(self, bg=C_BG_APP, height=52)
-        nav_frame.pack(fill=tk.X, padx=16, pady=(12, 4))
+        self.lbl_status_dot = ctk.CTkLabel(
+            self.status_pill_frame,
+            text="●",
+            font=(FONT_FAMILY, 11, "bold"),
+            text_color=C_AMBER,
+            height=20,
+        )
+        self.lbl_status_dot.pack(side="left", padx=(12, 6), pady=6)
 
-        self.current_tab = "dashboard"
-        self.tab_buttons = {}
+        self.lbl_status_text = ctk.CTkLabel(
+            self.status_pill_frame,
+            text="Iniciando...",
+            font=(FONT_FAMILY, 12, "bold"),
+            text_color=C_AMBER_TEXT,
+            height=20,
+        )
+        self.lbl_status_text.pack(side="left", padx=(0, 14), pady=6)
 
-        tabs = [
-            ("dashboard", "📊 Dashboard & Saúde"),
-            ("logs", "📜 Logs & Consultas"),
-            ("config", "⚙️ Configurações"),
-        ]
+        self.btn_restart = ctk.CTkButton(
+            right_box,
+            text="Reiniciar",
+            width=86,
+            height=36,
+            corner_radius=10,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._restart_agent_ui,
+        )
+        self.btn_restart.pack(side="left", padx=(0, 8))
 
-        for tab_id, tab_label in tabs:
-            btn = tk.Button(
-                nav_frame,
-                text=tab_label,
-                font=('Segoe UI', 9, 'bold'),
-                fg=C_TEXT_MUTED,
-                bg=C_BG_APP,
-                activebackground=C_SURFACE,
-                activeforeground=C_TEXT_MAIN,
-                relief=tk.FLAT,
-                padx=16,
-                pady=10,
-                cursor="hand2",
-                command=lambda t=tab_id: self._switch_tab(t)
-            )
-            btn.pack(side=tk.LEFT, padx=(0, 8))
-            self.tab_buttons[tab_id] = btn
+        self.btn_pause_toggle = ctk.CTkButton(
+            right_box,
+            text="Pausar",
+            width=86,
+            height=36,
+            corner_radius=10,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            border_width=1,
+            border_color=C_INPUT_BORDER,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._toggle_pause,
+        )
+        self.btn_pause_toggle.pack(side="left")
 
-        # Container Principal de Conteúdo
-        self.content_container = tk.Frame(self, bg=C_BG_APP)
-        self.content_container.pack(fill=tk.BOTH, expand=True, padx=16, pady=(4, 16))
+        # Separação sutil inferior por tom (1px apenas no header para ancorar o conteúdo)
+        ctk.CTkFrame(self, fg_color=C_BORDER, height=1, corner_radius=0).pack(fill="x", side="top")
 
-        # Páginas
-        self.page_dashboard = tk.Frame(self.content_container, bg=C_BG_APP)
-        self.page_logs = tk.Frame(self.content_container, bg=C_BG_APP)
-        self.page_config = tk.Frame(self.content_container, bg=C_BG_APP)
+    # --------------------------------------------------------------------------
+    # NAVEGAÇÃO SEGMENTADA E PÁGINAS
+    # --------------------------------------------------------------------------
+    def _build_navigation_and_pages(self):
+        nav_wrap = ctk.CTkFrame(self, fg_color="transparent")
+        nav_wrap.pack(fill="x", padx=20, pady=(14, 10))
 
-        self._build_dashboard_tab()
-        self._build_logs_tab()
-        self._build_config_tab()
+        self.segmented_nav = ctk.CTkSegmentedButton(
+            nav_wrap,
+            values=["Visão Geral", "Logs", "Configurações"],
+            height=38,
+            corner_radius=10,
+            font=(FONT_FAMILY, 12, "bold"),
+            fg_color=C_SURFACE,
+            selected_color=C_ACCENT,
+            selected_hover_color=C_ACCENT_HOVER,
+            unselected_color=C_SURFACE,
+            unselected_hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MAIN,
+            border_width=3,
+            command=self._switch_tab,
+        )
+        self.segmented_nav.pack(side="left")
 
-        self._switch_tab("dashboard")
+        self.content_container = ctk.CTkFrame(self, fg_color="transparent")
+        self.content_container.pack(fill="both", expand=True, padx=20, pady=(0, 14))
 
-    def _switch_tab(self, tab_id):
-        self.current_tab = tab_id
-        for tid, btn in self.tab_buttons.items():
-            if tid == tab_id:
-                btn.configure(bg=C_SURFACE, fg=C_TEXT_MAIN, highlightthickness=1, highlightbackground=C_BORDER)
+        self.pages = {
+            "Visão Geral": ctk.CTkFrame(self.content_container, fg_color="transparent"),
+            "Logs": ctk.CTkFrame(self.content_container, fg_color="transparent"),
+            "Configurações": ctk.CTkFrame(self.content_container, fg_color="transparent"),
+        }
+
+        self._build_dashboard_tab(self.pages["Visão Geral"])
+        self._build_logs_tab(self.pages["Logs"])
+        self._build_config_tab(self.pages["Configurações"])
+
+        self.segmented_nav.set("Visão Geral")
+        self._switch_tab("Visão Geral")
+
+    def _switch_tab(self, tab_name):
+        self.current_tab = tab_name
+        for name, frame in self.pages.items():
+            if name == tab_name:
+                frame.pack(fill="both", expand=True)
             else:
-                btn.configure(bg=C_BG_APP, fg=C_TEXT_MUTED, highlightthickness=0)
-
-        self.page_dashboard.pack_forget()
-        self.page_logs.pack_forget()
-        self.page_config.pack_forget()
-
-        if tab_id == "dashboard":
-            self.page_dashboard.pack(fill=tk.BOTH, expand=True)
-        elif tab_id == "logs":
-            self.page_logs.pack(fill=tk.BOTH, expand=True)
-        elif tab_id == "config":
-            self.page_config.pack(fill=tk.BOTH, expand=True)
+                frame.pack_forget()
 
     # --------------------------------------------------------------------------
-    # TAB 1: DASHBOARD & SAÚDE
+    # TAB 1: VISÃO GERAL (3 KPI CARDS + ATUALIZAÇÕES & DIAGNÓSTICO)
     # --------------------------------------------------------------------------
-    def _build_dashboard_tab(self):
-        # Grade com 3 Cards de Métricas
-        cards_grid = tk.Frame(self.page_dashboard, bg=C_BG_APP)
-        cards_grid.pack(fill=tk.X, pady=(6, 12))
-        cards_grid.columnconfigure(0, weight=1)
-        cards_grid.columnconfigure(1, weight=1)
-        cards_grid.columnconfigure(2, weight=1)
+    def _build_dashboard_tab(self, parent):
+        # Linha 1: 3 Cards KPI simétricos
+        kpi_grid = ctk.CTkFrame(parent, fg_color="transparent")
+        kpi_grid.pack(fill="x", pady=(4, 14))
+        kpi_grid.columnconfigure(0, weight=1, uniform="kpi")
+        kpi_grid.columnconfigure(1, weight=1, uniform="kpi")
+        kpi_grid.columnconfigure(2, weight=1, uniform="kpi")
 
-        # Card 1: Túnel WebSocket
-        self.card_tunnel = self._create_metric_card(
-            cards_grid,
+        self._kpi_widgets = {}
+        self._create_kpi_card(
+            kpi_grid,
             col=0,
-            icon="🌐",
+            key_prefix="tunnel",
             title="Gateway WebSocket",
-            lines=[
-                ("Status:", "Conectando...", "card_tunnel_status"),
-                ("Endpoint:", "wss://voron...", "card_tunnel_url"),
-                ("Latência:", "-- ms", "card_tunnel_latency"),
-            ]
+            default_value="Conectando",
+            default_color=C_AMBER_TEXT,
+            rows=[("Latência", "-- ms"), ("Endpoint", "voronapi.onrender.com")],
         )
-
-        # Card 2: Banco Firebird
-        self.card_firebird = self._create_metric_card(
-            cards_grid,
+        self._create_kpi_card(
+            kpi_grid,
             col=1,
-            icon="🗄️",
+            key_prefix="fb",
             title="Banco Firebird",
-            lines=[
-                ("Status:", "Não verificado", "card_fb_status"),
-                ("Vendas TMOV:", "--", "card_fb_sales"),
-                ("Última Venda:", "--", "card_fb_last"),
-            ]
+            default_value="Não verificado",
+            default_color=C_AMBER_TEXT,
+            rows=[("Vendas TMOV", "--"), ("Última venda", "--")],
         )
-
-        # Card 3: Agente em Segundo Plano
-        self.card_agent = self._create_metric_card(
-            cards_grid,
+        self._create_kpi_card(
+            kpi_grid,
             col=2,
-            icon="⚡",
+            key_prefix="ag",
             title="Agente Local",
-            lines=[
-                ("Execução:", "Supervisionado", "card_ag_mode"),
-                ("Versão / PID:", f"v{self.controller.version} • --", "card_ag_pid"),
-                ("Uptime:", "00h 00m", "card_ag_uptime"),
-                ("Última Atualiz.:", self.controller.update_info.get("last_updated_display", "--"), "card_ag_last_update"),
-                ("Última Verif.:", self.controller.update_info.get("last_checked_display", "--"), "card_ag_last_check"),
-            ]
+            default_value=f"v{self.controller.version}",
+            default_color=C_TEXT_MAIN,
+            rows=[("Execução", "Supervisionado"), ("Uptime", "00h 00m 00s")],
         )
 
-        # Seção Central de Ação e Diagnóstico
-        diag_box = tk.Frame(self.page_dashboard, bg=C_SURFACE, highlightthickness=1, highlightbackground=C_BORDER, padx=20, pady=16)
-        diag_box.pack(fill=tk.X, pady=(0, 12))
+        # Linha 2: 2 Painéis simétricos (Atualizações Automáticas | Diagnóstico)
+        lower_grid = ctk.CTkFrame(parent, fg_color="transparent")
+        lower_grid.pack(fill="both", expand=True, pady=(0, 10))
+        lower_grid.columnconfigure(0, weight=1, uniform="lower")
+        lower_grid.columnconfigure(1, weight=1, uniform="lower")
+        lower_grid.rowconfigure(0, weight=1)
 
-        tk.Label(diag_box, text="Diagnóstico de Integridade e Sincronização", font=('Segoe UI', 11, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(anchor='w')
-        tk.Label(
-            diag_box,
-            text="Verifique simultaneamente a comunicação com o gateway na nuvem/local e a conexão ODBC/Driver com o ERP Firebird.",
-            font=('Segoe UI', 8),
-            fg=C_TEXT_MUTED,
-            bg=C_SURFACE
-        ).pack(anchor='w', pady=(2, 12))
+        # Painel Esquerdo: Atualizações Automáticas
+        upd_card = ctk.CTkFrame(lower_grid, fg_color=C_SURFACE, corner_radius=14)
+        upd_card.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
 
-        diag_actions = tk.Frame(diag_box, bg=C_SURFACE)
-        diag_actions.pack(fill=tk.X)
+        ctk.CTkLabel(
+            upd_card,
+            text="Atualizações automáticas",
+            font=(FONT_FAMILY, 14, "bold"),
+            text_color=C_TEXT_MAIN,
+        ).pack(anchor="w", padx=20, pady=(18, 2))
+        ctk.CTkLabel(
+            upd_card,
+            text="Acompanhe a versão instalada e o histórico do auto-update.",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_MUTED,
+        ).pack(anchor="w", padx=20, pady=(0, 14))
 
-        self.btn_run_diagnostic = tk.Button(
-            diag_actions,
-            text="🔄 Testar Todas as Conexões Agora",
-            font=('Segoe UI', 9, 'bold'),
-            fg="#34d399",
-            bg="#064e3b",
-            activebackground="#065f46",
-            activeforeground="#a7f3d0",
-            relief=tk.FLAT,
-            padx=16,
-            pady=10,
-            cursor="hand2",
-            command=self._run_full_diagnostic
+        upd_rows = ctk.CTkFrame(upd_card, fg_color="transparent")
+        upd_rows.pack(fill="x", padx=20)
+
+        self._upd_labels = {}
+        upd_info = self.controller.update_info or {}
+        for label_txt, default_val, key in [
+            ("Versão do agente", f"v{self.controller.version}", "agent_ver"),
+            ("Versão do VoronTray", f"v{TRAY_APP_VERSION}", "tray_ver"),
+            ("Última atualização", upd_info.get("last_updated_display", "Instalação inicial"), "last_upd"),
+            ("Última verificação", upd_info.get("last_checked_display", "Aguardando..."), "last_chk"),
+        ]:
+            row = ctk.CTkFrame(upd_rows, fg_color="transparent")
+            row.pack(fill="x", pady=4)
+            ctk.CTkLabel(row, text=label_txt, font=(FONT_FAMILY, 12), text_color=C_TEXT_MUTED).pack(side="left")
+            val_lbl = ctk.CTkLabel(row, text=default_val, font=(FONT_FAMILY, 12, "bold"), text_color=C_TEXT_MAIN)
+            val_lbl.pack(side="right")
+            self._upd_labels[key] = val_lbl
+
+        upd_footer = ctk.CTkFrame(upd_card, fg_color="transparent")
+        upd_footer.pack(fill="x", side="bottom", padx=20, pady=(14, 18))
+
+        self.btn_check_update = ctk.CTkButton(
+            upd_footer,
+            text="Verificar atualização agora",
+            height=38,
+            corner_radius=10,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            border_width=1,
+            border_color=C_INPUT_BORDER,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._check_update_now_ui,
         )
-        self.btn_run_diagnostic.pack(side=tk.LEFT)
+        self.btn_check_update.pack(fill="x")
 
-        self.lbl_diag_feedback = tk.Label(diag_actions, text="Pronto para teste.", font=('Segoe UI', 8, 'italic'), fg=C_TEXT_MUTED, bg=C_SURFACE)
-        self.lbl_diag_feedback.pack(side=tk.LEFT, padx=16)
-
-        # Card Informativo de Dicas / Boas Práticas
-        tips_card = tk.Frame(self.page_dashboard, bg=C_SURFACE, highlightthickness=1, highlightbackground=C_BORDER, padx=20, pady=16)
-        tips_card.pack(fill=tk.BOTH, expand=True)
-
-        tk.Label(tips_card, text="💡 Dicas de Operação Contínua (24/7)", font=('Segoe UI', 10, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(anchor='w')
-        tips_text = (
-            "• Minimização Inteligente: Ao clicar no 'X', este painel fecha silenciosamente para a bandeja do sistema.\n"
-            "• Reconexão Resiliente: O túnel WebSocket possui reconexão exponencial automática com fallbacks TLS.\n"
-            "• Configurações a Quente: Modificações salvas na aba de Configurações aplicam reinício automático sem travar o Windows."
+        self.lbl_update_feedback = ctk.CTkLabel(
+            upd_footer,
+            text="",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_MUTED,
+            wraplength=360,
+            justify="left",
         )
-        tk.Label(tips_card, text=tips_text, font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, justify=tk.LEFT).pack(anchor='w', pady=(6, 0))
+        self.lbl_update_feedback.pack(anchor="w", pady=(6, 0))
 
-    def _create_metric_card(self, parent, col, icon, title, lines):
-        card = tk.Frame(parent, bg=C_SURFACE, highlightthickness=1, highlightbackground=C_BORDER, padx=14, pady=12)
-        card.grid(row=0, column=col, sticky="nsew", padx=4)
+        # Painel Direito: Diagnóstico de Saúde
+        diag_card = ctk.CTkFrame(lower_grid, fg_color=C_SURFACE, corner_radius=14)
+        diag_card.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
 
-        hdr = tk.Frame(card, bg=C_SURFACE)
-        hdr.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(hdr, text=f"{icon}  {title}", font=('Segoe UI', 9, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(side=tk.LEFT)
+        ctk.CTkLabel(
+            diag_card,
+            text="Diagnóstico de conexões",
+            font=(FONT_FAMILY, 14, "bold"),
+            text_color=C_TEXT_MAIN,
+        ).pack(anchor="w", padx=20, pady=(18, 2))
+        ctk.CTkLabel(
+            diag_card,
+            text="Testa simultaneamente o túnel na nuvem e a leitura no Firebird.",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_MUTED,
+        ).pack(anchor="w", padx=20, pady=(0, 14))
 
-        if not hasattr(self, '_metric_labels'):
-            self._metric_labels = {}
+        self.diag_status_box = ctk.CTkFrame(diag_card, fg_color=C_INPUT_BG, corner_radius=10)
+        self.diag_status_box.pack(fill="x", padx=20, pady=(0, 12))
 
-        for lbl_name, default_val, key in lines:
-            row = tk.Frame(card, bg=C_SURFACE)
-            row.pack(fill=tk.X, pady=2)
-            tk.Label(row, text=lbl_name, font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE).pack(side=tk.LEFT)
-            val_lbl = tk.Label(row, text=default_val, font=('Segoe UI', 8, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE)
-            val_lbl.pack(side=tk.RIGHT)
-            self._metric_labels[key] = val_lbl
+        self.lbl_diag_feedback = ctk.CTkLabel(
+            self.diag_status_box,
+            text="Pronto para executar verificação completa.",
+            font=(FONT_FAMILY, 12),
+            text_color=C_TEXT_MUTED,
+            wraplength=350,
+            justify="left",
+        )
+        self.lbl_diag_feedback.pack(anchor="w", padx=14, pady=12)
 
-        return card
+        self.lbl_diag_detail = ctk.CTkLabel(
+            diag_card,
+            text="O diagnóstico consulta RDB$DATABASE ou TMOV em modo somente leitura, sem alterar dados do ERP.",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_DIM,
+            wraplength=360,
+            justify="left",
+        )
+        self.lbl_diag_detail.pack(anchor="w", padx=20)
+
+        diag_footer = ctk.CTkFrame(diag_card, fg_color="transparent")
+        diag_footer.pack(fill="x", side="bottom", padx=20, pady=(14, 18))
+
+        self.btn_run_diagnostic = ctk.CTkButton(
+            diag_footer,
+            text="Testar todas as conexões",
+            height=40,
+            corner_radius=10,
+            fg_color=C_ACCENT,
+            hover_color=C_ACCENT_HOVER,
+            text_color="#ffffff",
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._run_full_diagnostic,
+        )
+        self.btn_run_diagnostic.pack(fill="x")
+
+        # Rodapé discreto (1 linha, sem caixa)
+        ctk.CTkLabel(
+            parent,
+            text="Fechar no X minimiza para a bandeja do sistema  •  Reconexão automática com backoff ativo",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_DIM,
+        ).pack(anchor="w", padx=4, pady=(2, 0))
+
+    def _create_kpi_card(self, parent, col, key_prefix, title, default_value, default_color, rows):
+        pad_l = 0 if col == 0 else 7
+        pad_r = 0 if col == 2 else 7
+
+        card = ctk.CTkFrame(parent, fg_color=C_SURFACE, corner_radius=14)
+        card.grid(row=0, column=col, sticky="nsew", padx=(pad_l, pad_r))
+
+        ctk.CTkLabel(
+            card,
+            text=title,
+            font=(FONT_FAMILY, 12, "bold"),
+            text_color=C_TEXT_MUTED,
+        ).pack(anchor="w", padx=18, pady=(16, 4))
+
+        hero_lbl = ctk.CTkLabel(
+            card,
+            text=default_value,
+            font=(FONT_FAMILY, 20, "bold"),
+            text_color=default_color,
+        )
+        hero_lbl.pack(anchor="w", padx=18, pady=(0, 12))
+        self._kpi_widgets[f"{key_prefix}_hero"] = hero_lbl
+
+        meta_frame = ctk.CTkFrame(card, fg_color="transparent")
+        meta_frame.pack(fill="x", padx=18, pady=(0, 16))
+
+        for idx, (lbl_name, default_val) in enumerate(rows):
+            row = ctk.CTkFrame(meta_frame, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text=lbl_name, font=(FONT_FAMILY, 11), text_color=C_TEXT_DIM).pack(side="left")
+            val_lbl = ctk.CTkLabel(row, text=default_val, font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MAIN)
+            val_lbl.pack(side="right")
+            self._kpi_widgets[f"{key_prefix}_r{idx}"] = val_lbl
 
     # --------------------------------------------------------------------------
     # TAB 2: LOGS & FEED DE CONSULTAS
     # --------------------------------------------------------------------------
-    def _build_logs_tab(self):
-        # Barra de Ferramentas dos Logs
-        toolbar = tk.Frame(self.page_logs, bg=C_BG_APP)
-        toolbar.pack(fill=tk.X, pady=(4, 8))
+    def _build_logs_tab(self, parent):
+        toolbar = ctk.CTkFrame(parent, fg_color="transparent")
+        toolbar.pack(fill="x", pady=(4, 10))
 
-        # Campo de Busca com padding ergonômico
-        search_box = tk.Frame(toolbar, bg=C_SURFACE_INPUT, highlightthickness=1, highlightbackground=C_BORDER)
-        search_box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-
-        tk.Label(search_box, text=" 🔍 ", font=('Segoe UI', 9), fg=C_TEXT_MUTED, bg=C_SURFACE_INPUT).pack(side=tk.LEFT)
         self.var_log_search = tk.StringVar()
         self.var_log_search.trace_add("write", lambda *args: self._filter_logs())
-        self.ent_log_search = tk.Entry(
-            search_box,
+
+        self.ent_log_search = ctk.CTkEntry(
+            toolbar,
             textvariable=self.var_log_search,
-            bg=C_SURFACE_INPUT,
-            fg=C_TEXT_MAIN,
-            insertbackground=C_TEXT_MAIN,
-            relief=tk.FLAT,
-            font=('Segoe UI', 9)
+            placeholder_text="Buscar nos logs...",
+            height=36,
+            corner_radius=10,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            placeholder_text_color=C_TEXT_DIM,
+            font=(FONT_FAMILY, 12),
         )
-        self.ent_log_search.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6), pady=6)
+        self.ent_log_search.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-        btn_clear_search = tk.Button(
-            search_box,
-            text="✕",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MUTED,
-            bg=C_SURFACE_INPUT,
-            activeforeground=C_TEXT_MAIN,
-            activebackground=C_SURFACE_INPUT,
-            relief=tk.FLAT,
-            cursor="hand2",
-            command=lambda: self.var_log_search.set("")
-        )
-        btn_clear_search.pack(side=tk.RIGHT, padx=4)
-
-        # Botão Limpar Visualização
-        btn_clear_view = tk.Button(
+        ctk.CTkButton(
             toolbar,
-            text="Limpar",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg=C_SURFACE,
-            activebackground=C_SURFACE_HOVER,
-            relief=tk.FLAT,
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            command=self._clear_logs_view
-        )
-        btn_clear_view.pack(side=tk.LEFT, padx=4)
+            text="Limpar busca",
+            width=86,
+            height=36,
+            corner_radius=10,
+            fg_color=C_SURFACE,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MUTED,
+            font=(FONT_FAMILY, 11, "bold"),
+            command=lambda: self.var_log_search.set(""),
+        ).pack(side="left", padx=(0, 6))
 
-        # Botão Copiar Logs
-        btn_copy = tk.Button(
-            toolbar,
-            text="Copiar",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg=C_SURFACE,
-            activebackground=C_SURFACE_HOVER,
-            relief=tk.FLAT,
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            command=self._copy_logs_to_clipboard
-        )
-        btn_copy.pack(side=tk.LEFT, padx=4)
+        for btn_txt, btn_cmd in [
+            ("Limpar", self._clear_logs_view),
+            ("Copiar", self._copy_logs_to_clipboard),
+            ("Abrir arquivo", self._open_logs_in_notepad),
+        ]:
+            ctk.CTkButton(
+                toolbar,
+                text=btn_txt,
+                width=74 if btn_txt != "Abrir arquivo" else 98,
+                height=36,
+                corner_radius=10,
+                fg_color=C_SURFACE_ALT,
+                hover_color=C_SURFACE_HOVER,
+                text_color=C_TEXT_MAIN,
+                font=(FONT_FAMILY, 12, "bold"),
+                command=btn_cmd,
+            ).pack(side="left", padx=(0, 6))
 
-        # Botão Bloco de Notas
-        btn_notepad = tk.Button(
-            toolbar,
-            text="Abrir Arquivo",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg=C_SURFACE,
-            activebackground=C_SURFACE_HOVER,
-            relief=tk.FLAT,
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            command=self._open_logs_in_notepad
-        )
-        btn_notepad.pack(side=tk.LEFT, padx=4)
-
-        # Toggle Auto-scroll
         self.var_autoscroll = tk.BooleanVar(value=True)
-        chk_scroll = tk.Checkbutton(
+        ctk.CTkSwitch(
             toolbar,
             text="Auto-rolar",
             variable=self.var_autoscroll,
-            font=('Segoe UI', 8),
-            fg=C_TEXT_MUTED,
-            bg=C_BG_APP,
-            selectcolor=C_SURFACE,
-            activebackground=C_BG_APP,
-            activeforeground=C_TEXT_MAIN
-        )
-        chk_scroll.pack(side=tk.RIGHT, padx=6)
+            font=(FONT_FAMILY, 12),
+            text_color=C_TEXT_MUTED,
+            progress_color=C_ACCENT,
+            fg_color=C_SURFACE_HOVER,
+            button_color=C_TEXT_MAIN,
+        ).pack(side="right", padx=(6, 0))
 
-        # Console de Logs com Tags Coloridas
-        console_frame = tk.Frame(self.page_logs, bg="#070b12", highlightthickness=1, highlightbackground=C_BORDER)
-        console_frame.pack(fill=tk.BOTH, expand=True)
+        console_card = ctk.CTkFrame(parent, fg_color=C_CONSOLE_BG, corner_radius=12, border_width=1, border_color=C_BORDER)
+        console_card.pack(fill="both", expand=True)
+        console_card.grid_rowconfigure(0, weight=1)
+        console_card.grid_columnconfigure(0, weight=1)
 
         self.txt_logs = tk.Text(
-            console_frame,
-            bg="#070b12",
-            fg="#e2e8f0",
-            font=('Consolas', 9),
+            console_card,
+            bg=C_CONSOLE_BG,
+            fg="#d5e2de",
+            font=("Consolas", 10),
             relief=tk.FLAT,
+            highlightthickness=0,
+            borderwidth=0,
             wrap=tk.WORD,
-            insertbackground="#e2e8f0"
+            insertbackground=C_TEXT_MAIN,
+            padx=12,
+            pady=10,
         )
-        scroll_y = tk.Scrollbar(console_frame, orient=tk.VERTICAL, command=self.txt_logs.yview)
+        self.txt_logs.grid(row=0, column=0, sticky="nsew", padx=(4, 0), pady=4)
+
+        scroll_y = ctk.CTkScrollbar(console_card, command=self.txt_logs.yview, button_color=C_SURFACE_HOVER, button_hover_color=C_INPUT_BORDER)
+        scroll_y.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=6)
         self.txt_logs.configure(yscrollcommand=scroll_y.set)
 
-        scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
-        self.txt_logs.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=6)
-
-        # Configurar tags de coloração de log
-        self.txt_logs.tag_configure("ERROR", foreground="#ef4444")
-        self.txt_logs.tag_configure("WARN", foreground="#f59e0b")
-        self.txt_logs.tag_configure("QUERY", foreground="#38bdf8")
-        self.txt_logs.tag_configure("SUCCESS", foreground="#10b981")
-        self.txt_logs.tag_configure("TIMESTAMP", foreground="#64748b")
+        self.txt_logs.tag_configure("ERROR", foreground=C_RED_TEXT)
+        self.txt_logs.tag_configure("WARN", foreground=C_AMBER_TEXT)
+        self.txt_logs.tag_configure("QUERY", foreground="#5eead4")
+        self.txt_logs.tag_configure("SUCCESS", foreground=C_GREEN_TEXT)
+        self.txt_logs.tag_configure("TIMESTAMP", foreground=C_TEXT_DIM)
 
         self._log_file_pos = 0
 
     # --------------------------------------------------------------------------
     # TAB 3: CONFIGURAÇÕES
     # --------------------------------------------------------------------------
-    def _build_config_tab(self):
-        # Formulário dentro de um frame scrollável ou com grid organizado
-        cfg_container = tk.Frame(self.page_config, bg=C_BG_APP)
-        cfg_container.pack(fill=tk.BOTH, expand=True)
-
+    def _build_config_tab(self, parent):
         self.cfg_data = load_agent_env()
 
-        # Banner de Presets Rápidos
-        preset_box = tk.Frame(cfg_container, bg=C_SURFACE, highlightthickness=1, highlightbackground=C_BORDER, padx=14, pady=10)
-        preset_box.pack(fill=tk.X, pady=(4, 10))
-
-        tk.Label(preset_box, text="Alternador Rápido de Ambiente (1-Clique):", font=('Segoe UI', 9, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(side=tk.LEFT, padx=(0, 12))
-
-        btn_preset_cloud = tk.Button(
-            preset_box,
-            text="☁️ Nuvem (Render)",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg="#1e293b",
-            activebackground=C_SURFACE_HOVER,
-            relief=tk.FLAT,
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            command=lambda: self.var_cfg_gateway.set("wss://voronapi.onrender.com/agent-tunnel")
+        scroll = ctk.CTkScrollableFrame(
+            parent,
+            fg_color="transparent",
+            scrollbar_button_color=C_SURFACE_HOVER,
+            scrollbar_button_hover_color=C_INPUT_BORDER,
         )
-        btn_preset_cloud.pack(side=tk.LEFT, padx=4)
+        scroll.pack(fill="both", expand=True)
 
-        btn_preset_local = tk.Button(
-            preset_box,
-            text="💻 Localhost (3001)",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg="#1e293b",
-            activebackground=C_SURFACE_HOVER,
-            relief=tk.FLAT,
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            command=lambda: self.var_cfg_gateway.set("ws://localhost:3001/agent-tunnel")
-        )
-        btn_preset_local.pack(side=tk.LEFT, padx=4)
+        # Card 1: Banco Firebird
+        fb_card = ctk.CTkFrame(scroll, fg_color=C_SURFACE, corner_radius=14)
+        fb_card.pack(fill="x", pady=(4, 12))
 
-        # Seção 1: Banco Firebird
-        fb_section = tk.Frame(cfg_container, bg=C_SURFACE, highlightthickness=1, highlightbackground=C_BORDER, padx=16, pady=12)
-        fb_section.pack(fill=tk.X, pady=(0, 10))
+        fb_hdr = ctk.CTkFrame(fb_card, fg_color="transparent")
+        fb_hdr.pack(fill="x", padx=20, pady=(18, 12))
+        ctk.CTkLabel(
+            fb_hdr,
+            text="Banco de dados Firebird (ERP TGA)",
+            font=(FONT_FAMILY, 14, "bold"),
+            text_color=C_TEXT_MAIN,
+        ).pack(side="left")
 
-        tk.Label(fb_section, text="Banco de Dados Firebird (ERP TGA)", font=('Segoe UI', 10, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(anchor='w', pady=(0, 8))
+        fb_body = ctk.CTkFrame(fb_card, fg_color="transparent")
+        fb_body.pack(fill="x", padx=20, pady=(0, 16))
 
         # Caminho do banco
-        p_row = tk.Frame(fb_section, bg=C_SURFACE)
-        p_row.pack(fill=tk.X, pady=3)
-        tk.Label(p_row, text="Caminho (.FDB / .TGA):", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, width=22, anchor='w').pack(side=tk.LEFT)
+        ctk.CTkLabel(fb_body, text="Caminho do arquivo (.FDB / .TGA)", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).pack(anchor="w", pady=(0, 4))
+        path_row = ctk.CTkFrame(fb_body, fg_color="transparent")
+        path_row.pack(fill="x", pady=(0, 12))
+
         self.var_cfg_dbpath = tk.StringVar(value=self.cfg_data.get("FIREBIRD_DATABASE", ""))
-        ent_dbpath = tk.Entry(p_row, textvariable=self.var_cfg_dbpath, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8))
-        ent_dbpath.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8), pady=4)
-        btn_browse = tk.Button(p_row, text="Procurar...", font=('Segoe UI', 8), fg=C_TEXT_MAIN, bg="#1e293b", relief=tk.FLAT, padx=10, pady=4, cursor="hand2", command=self._browse_database_file)
-        btn_browse.pack(side=tk.RIGHT)
+        ctk.CTkEntry(
+            path_row,
+            textvariable=self.var_cfg_dbpath,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+        ).pack(side="left", fill="x", expand=True, padx=(0, 8))
 
-        # Host e Porta
-        hp_row = tk.Frame(fb_section, bg=C_SURFACE)
-        hp_row.pack(fill=tk.X, pady=3)
-        tk.Label(hp_row, text="Host / IP:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, width=22, anchor='w').pack(side=tk.LEFT)
+        ctk.CTkButton(
+            path_row,
+            text="Procurar...",
+            width=100,
+            height=38,
+            corner_radius=8,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._browse_database_file,
+        ).pack(side="right")
+
+        # Grid 2x2 alinhado (Host/Porta e Usuário/Senha)
+        grid = ctk.CTkFrame(fb_body, fg_color="transparent")
+        grid.pack(fill="x", pady=(0, 12))
+        grid.columnconfigure(0, weight=3)
+        grid.columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(grid, text="Host / IP", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).grid(row=0, column=0, sticky="w", padx=(0, 10), pady=(0, 4))
+        ctk.CTkLabel(grid, text="Porta", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).grid(row=0, column=1, sticky="w", pady=(0, 4))
+
         self.var_cfg_host = tk.StringVar(value=self.cfg_data.get("FIREBIRD_HOST", "127.0.0.1"))
-        tk.Entry(hp_row, textvariable=self.var_cfg_host, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8), width=18).pack(side=tk.LEFT, pady=4)
+        ctk.CTkEntry(
+            grid,
+            textvariable=self.var_cfg_host,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 10), pady=(0, 10))
 
-        tk.Label(hp_row, text="Porta:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, padx=12).pack(side=tk.LEFT)
         self.var_cfg_port = tk.StringVar(value=self.cfg_data.get("FIREBIRD_PORT", "3050"))
-        tk.Entry(hp_row, textvariable=self.var_cfg_port, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8), width=8).pack(side=tk.LEFT, pady=4)
+        ctk.CTkEntry(
+            grid,
+            textvariable=self.var_cfg_port,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+        ).grid(row=1, column=1, sticky="ew", pady=(0, 10))
 
-        # Usuário e Senha
-        up_row = tk.Frame(fb_section, bg=C_SURFACE)
-        up_row.pack(fill=tk.X, pady=3)
-        tk.Label(up_row, text="Usuário:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, width=22, anchor='w').pack(side=tk.LEFT)
+        ctk.CTkLabel(grid, text="Usuário", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).grid(row=2, column=0, sticky="w", padx=(0, 10), pady=(0, 4))
+        ctk.CTkLabel(grid, text="Senha", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).grid(row=2, column=1, sticky="w", pady=(0, 4))
+
         self.var_cfg_user = tk.StringVar(value=self.cfg_data.get("FIREBIRD_USER", "SYSDBA"))
-        tk.Entry(up_row, textvariable=self.var_cfg_user, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8), width=18).pack(side=tk.LEFT, pady=4)
+        ctk.CTkEntry(
+            grid,
+            textvariable=self.var_cfg_user,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+        ).grid(row=3, column=0, sticky="ew", padx=(0, 10))
 
-        tk.Label(up_row, text="Senha:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, padx=12).pack(side=tk.LEFT)
+        pass_wrap = ctk.CTkFrame(grid, fg_color="transparent")
+        pass_wrap.grid(row=3, column=1, sticky="ew")
+
         self.var_cfg_pass = tk.StringVar(value=self.cfg_data.get("FIREBIRD_PASSWORD", "masterkey"))
-        self.ent_cfg_pass = tk.Entry(up_row, textvariable=self.var_cfg_pass, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8), width=16, show="*")
-        self.ent_cfg_pass.pack(side=tk.LEFT, pady=4)
-
-        self.var_show_pass = tk.BooleanVar(value=False)
-        chk_show = tk.Checkbutton(
-            up_row,
-            text="Exibir",
-            variable=self.var_show_pass,
-            font=('Segoe UI', 8),
-            fg=C_TEXT_MUTED,
-            bg=C_SURFACE,
-            selectcolor=C_SURFACE_INPUT,
-            activebackground=C_SURFACE,
-            activeforeground=C_TEXT_MAIN,
-            command=self._toggle_show_pass
+        self.ent_cfg_pass = ctk.CTkEntry(
+            pass_wrap,
+            textvariable=self.var_cfg_pass,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+            show="•",
         )
-        chk_show.pack(side=tk.LEFT, padx=8)
+        self.ent_cfg_pass.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-        # Botão Testar Banco Inline
-        fb_actions = tk.Frame(fb_section, bg=C_SURFACE)
-        fb_actions.pack(fill=tk.X, pady=(6, 0))
-        btn_test_fb = tk.Button(
+        self._show_pass = False
+        self.btn_toggle_pass = ctk.CTkButton(
+            pass_wrap,
+            text="Mostrar",
+            width=66,
+            height=38,
+            corner_radius=8,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MUTED,
+            font=(FONT_FAMILY, 11, "bold"),
+            command=self._toggle_show_pass,
+        )
+        self.btn_toggle_pass.pack(side="right")
+
+        fb_actions = ctk.CTkFrame(fb_body, fg_color="transparent")
+        fb_actions.pack(fill="x", pady=(4, 0))
+        ctk.CTkButton(
             fb_actions,
-            text="Testar Conexão Firebird",
-            font=('Segoe UI', 8, 'bold'),
-            fg=C_TEXT_MAIN,
-            bg="#1e293b",
-            activebackground=C_SURFACE_HOVER,
-            relief=tk.FLAT,
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            command=self._test_firebird_inline
+            text="Testar conexão Firebird",
+            width=168,
+            height=36,
+            corner_radius=8,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            border_width=1,
+            border_color=C_INPUT_BORDER,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._test_firebird_inline,
+        ).pack(side="left")
+
+        self.lbl_fb_test_res = ctk.CTkLabel(
+            fb_actions,
+            text="",
+            font=(FONT_FAMILY, 11),
+            text_color=C_TEXT_MUTED,
         )
-        btn_test_fb.pack(side=tk.LEFT)
-        self.lbl_fb_test_res = tk.Label(fb_actions, text="", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE)
-        self.lbl_fb_test_res.pack(side=tk.LEFT, padx=12)
+        self.lbl_fb_test_res.pack(side="left", padx=12)
 
-        # Seção 2: Nuvem & Gateway
-        cloud_section = tk.Frame(cfg_container, bg=C_SURFACE, highlightthickness=1, highlightbackground=C_BORDER, padx=16, pady=12)
-        cloud_section.pack(fill=tk.X, pady=(0, 10))
+        # Card 2: Gateway & Identificação
+        gw_card = ctk.CTkFrame(scroll, fg_color=C_SURFACE, corner_radius=14)
+        gw_card.pack(fill="x", pady=(0, 10))
 
-        tk.Label(cloud_section, text="Conexão com Gateway & Identificação", font=('Segoe UI', 10, 'bold'), fg=C_TEXT_MAIN, bg=C_SURFACE).pack(anchor='w', pady=(0, 8))
+        ctk.CTkLabel(
+            gw_card,
+            text="Gateway & identificação da empresa",
+            font=(FONT_FAMILY, 14, "bold"),
+            text_color=C_TEXT_MAIN,
+        ).pack(anchor="w", padx=20, pady=(18, 12))
 
-        gw_row = tk.Frame(cloud_section, bg=C_SURFACE)
-        gw_row.pack(fill=tk.X, pady=3)
-        tk.Label(gw_row, text="URL do Gateway:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, width=22, anchor='w').pack(side=tk.LEFT)
+        gw_body = ctk.CTkFrame(gw_card, fg_color="transparent")
+        gw_body.pack(fill="x", padx=20, pady=(0, 18))
+
+        gw_lbl_row = ctk.CTkFrame(gw_body, fg_color="transparent")
+        gw_lbl_row.pack(fill="x", pady=(0, 4))
+        ctk.CTkLabel(gw_lbl_row, text="URL do Gateway", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).pack(side="left")
+
+        presets_right = ctk.CTkFrame(gw_lbl_row, fg_color="transparent")
+        presets_right.pack(side="right")
+        ctk.CTkLabel(presets_right, text="Atalho:", font=(FONT_FAMILY, 10), text_color=C_TEXT_DIM).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            presets_right,
+            text="Nuvem",
+            width=60,
+            height=24,
+            corner_radius=6,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MUTED,
+            font=(FONT_FAMILY, 10, "bold"),
+            command=lambda: self.var_cfg_gateway.set("wss://voronapi.onrender.com/agent-tunnel"),
+        ).pack(side="left", padx=(0, 4))
+        ctk.CTkButton(
+            presets_right,
+            text="Local",
+            width=52,
+            height=24,
+            corner_radius=6,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MUTED,
+            font=(FONT_FAMILY, 10, "bold"),
+            command=lambda: self.var_cfg_gateway.set("ws://localhost:3001/agent-tunnel"),
+        ).pack(side="left")
+
         self.var_cfg_gateway = tk.StringVar(value=self.cfg_data.get("CLOUD_GATEWAY_URL", "wss://voronapi.onrender.com/agent-tunnel"))
-        tk.Entry(gw_row, textvariable=self.var_cfg_gateway, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8)).pack(side=tk.LEFT, fill=tk.X, expand=True, pady=4)
+        ctk.CTkEntry(
+            gw_body,
+            textvariable=self.var_cfg_gateway,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+        ).pack(fill="x", pady=(0, 12))
 
-        comp_row = tk.Frame(cloud_section, bg=C_SURFACE)
-        comp_row.pack(fill=tk.X, pady=3)
-        tk.Label(comp_row, text="ID da Empresa:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, width=22, anchor='w').pack(side=tk.LEFT)
+        id_grid = ctk.CTkFrame(gw_body, fg_color="transparent")
+        id_grid.pack(fill="x")
+        id_grid.columnconfigure(0, weight=2)
+        id_grid.columnconfigure(1, weight=3)
+
+        ctk.CTkLabel(id_grid, text="ID da empresa", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).grid(row=0, column=0, sticky="w", padx=(0, 10), pady=(0, 4))
+        ctk.CTkLabel(id_grid, text="Token do agente", font=(FONT_FAMILY, 11, "bold"), text_color=C_TEXT_MUTED).grid(row=0, column=1, sticky="w", pady=(0, 4))
+
         self.var_cfg_company = tk.StringVar(value=self.cfg_data.get("COMPANY_ID", "empresa-piloto-001"))
-        tk.Entry(comp_row, textvariable=self.var_cfg_company, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8), width=32).pack(side=tk.LEFT, pady=4)
+        ctk.CTkEntry(
+            id_grid,
+            textvariable=self.var_cfg_company,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+        ).grid(row=1, column=0, sticky="ew", padx=(0, 10))
 
-        tok_row = tk.Frame(cloud_section, bg=C_SURFACE)
-        tok_row.pack(fill=tk.X, pady=3)
-        tk.Label(tok_row, text="Token do Agente:", font=('Segoe UI', 8), fg=C_TEXT_MUTED, bg=C_SURFACE, width=22, anchor='w').pack(side=tk.LEFT)
+        tok_wrap = ctk.CTkFrame(id_grid, fg_color="transparent")
+        tok_wrap.grid(row=1, column=1, sticky="ew")
+
         self.var_cfg_token = tk.StringVar(value=self.cfg_data.get("AGENT_TOKEN", "token-secreto-agente-001"))
-        tk.Entry(tok_row, textvariable=self.var_cfg_token, bg=C_SURFACE_INPUT, fg=C_TEXT_MAIN, insertbackground=C_TEXT_MAIN, relief=tk.FLAT, font=('Segoe UI', 8), width=32).pack(side=tk.LEFT, pady=4)
-
-        # Rodapé de Ações de Configuração (Salvar e Reiniciar)
-        cfg_footer = tk.Frame(cfg_container, bg=C_BG_APP)
-        cfg_footer.pack(fill=tk.X, pady=6)
-
-        self.btn_save_settings = tk.Button(
-            cfg_footer,
-            text="💾 Salvar Configurações e Reiniciar Agente",
-            font=('Segoe UI', 9, 'bold'),
-            fg="#ffffff",
-            bg=C_GREEN,
-            activebackground="#059669",
-            activeforeground="#ffffff",
-            relief=tk.FLAT,
-            padx=18,
-            pady=10,
-            cursor="hand2",
-            command=self._save_and_restart
+        self.ent_cfg_token = ctk.CTkEntry(
+            tok_wrap,
+            textvariable=self.var_cfg_token,
+            height=38,
+            corner_radius=8,
+            fg_color=C_INPUT_BG,
+            border_color=C_INPUT_BORDER,
+            border_width=1,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 12),
+            show="•",
         )
-        self.btn_save_settings.pack(side=tk.RIGHT)
+        self.ent_cfg_token.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-        self.lbl_save_status = tk.Label(cfg_footer, text="", font=('Segoe UI', 8, 'italic'), fg=C_TEXT_MUTED, bg=C_BG_APP)
-        self.lbl_save_status.pack(side=tk.RIGHT, padx=16)
+        self._show_token = False
+        self.btn_toggle_token = ctk.CTkButton(
+            tok_wrap,
+            text="Mostrar",
+            width=66,
+            height=38,
+            corner_radius=8,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MUTED,
+            font=(FONT_FAMILY, 11, "bold"),
+            command=self._toggle_show_token,
+        )
+        self.btn_toggle_token.pack(side="left", padx=(0, 6))
 
+        self.btn_copy_token = ctk.CTkButton(
+            tok_wrap,
+            text="Copiar",
+            width=62,
+            height=38,
+            corner_radius=8,
+            fg_color=C_SURFACE_ALT,
+            hover_color=C_SURFACE_HOVER,
+            text_color=C_TEXT_MAIN,
+            font=(FONT_FAMILY, 11, "bold"),
+            command=self._copy_token_clipboard,
+        )
+        self.btn_copy_token.pack(side="left")
+
+        # Rodapé fixo fora do scroll
+        cfg_footer = ctk.CTkFrame(parent, fg_color="transparent")
+        cfg_footer.pack(fill="x", pady=(10, 0))
+
+        self.lbl_save_status = ctk.CTkLabel(
+            cfg_footer,
+            text="",
+            font=(FONT_FAMILY, 12),
+            text_color=C_TEXT_MUTED,
+        )
+        self.lbl_save_status.pack(side="left")
+
+        self.btn_save_settings = ctk.CTkButton(
+            cfg_footer,
+            text="Salvar e reiniciar agente",
+            width=196,
+            height=40,
+            corner_radius=10,
+            fg_color=C_ACCENT,
+            hover_color=C_ACCENT_HOVER,
+            text_color="#ffffff",
+            font=(FONT_FAMILY, 12, "bold"),
+            command=self._save_and_restart,
+        )
+        self.btn_save_settings.pack(side="right")
+
+    # --------------------------------------------------------------------------
+    # AÇÕES DA ABA CONFIGURAÇÕES
+    # --------------------------------------------------------------------------
     def _toggle_show_pass(self):
-        if self.var_show_pass.get():
-            self.ent_cfg_pass.configure(show="")
-        else:
-            self.ent_cfg_pass.configure(show="*")
+        self._show_pass = not self._show_pass
+        self.ent_cfg_pass.configure(show="" if self._show_pass else "•")
+        self.btn_toggle_pass.configure(text="Ocultar" if self._show_pass else "Mostrar")
+
+    def _toggle_show_token(self):
+        self._show_token = not self._show_token
+        self.ent_cfg_token.configure(show="" if self._show_token else "•")
+        self.btn_toggle_token.configure(text="Ocultar" if self._show_token else "Mostrar")
+
+    def _copy_token_clipboard(self):
+        tok = self.var_cfg_token.get().strip()
+        if not tok:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(tok)
+        self.btn_copy_token.configure(text="Copiado", text_color=C_GREEN_TEXT)
+        self.after(2000, lambda: self.btn_copy_token.configure(text="Copiar", text_color=C_TEXT_MAIN))
 
     def _browse_database_file(self):
         curr = self.var_cfg_dbpath.get()
@@ -1442,14 +1812,14 @@ class VoronMainWindow(tk.Tk):
                 ("Bancos Firebird / TGA", "*.fdb;*.tga;*.gdb"),
                 ("Firebird Database (*.fdb)", "*.fdb"),
                 ("TGA Database (*.tga)", "*.tga"),
-                ("Todos os arquivos (*.*)", "*.*")
-            ]
+                ("Todos os arquivos (*.*)", "*.*"),
+            ],
         )
         if f:
             self.var_cfg_dbpath.set(os.path.normpath(f))
 
     def _test_firebird_inline(self):
-        self.lbl_fb_test_res.configure(text="Testando conexão...", fg=C_AMBER)
+        self.lbl_fb_test_res.configure(text="Testando conexão...", text_color=C_AMBER_TEXT)
 
         def worker():
             cfg = {
@@ -1465,10 +1835,10 @@ class VoronMainWindow(tk.Tk):
                 with connect(dsn, user=cfg['FIREBIRD_USER'], password=cfg['FIREBIRD_PASSWORD']) as con:
                     cur = con.cursor()
                     cur.execute("SELECT 1 FROM RDB$DATABASE")
-                    self.after(0, lambda: self.lbl_fb_test_res.configure(text="✓ Conexão Firebird estabelecida com sucesso!", fg=C_GREEN))
+                    self.after(0, lambda: self.lbl_fb_test_res.configure(text="Conexão Firebird estabelecida com sucesso.", text_color=C_GREEN_TEXT))
             except Exception as e:
                 err = str(e)
-                self.after(0, lambda: self.lbl_fb_test_res.configure(text=f"✗ Falha: {err[:60]}...", fg=C_RED))
+                self.after(0, lambda: self.lbl_fb_test_res.configure(text=f"Falha: {err[:70]}", text_color=C_RED_TEXT))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1484,7 +1854,6 @@ class VoronMainWindow(tk.Tk):
             "CLOUD_GATEWAY_URL": self.var_cfg_gateway.get().strip(),
         }
 
-        # Auto-correção de protocolo ws/wss
         gw = new_cfg["CLOUD_GATEWAY_URL"]
         if gw.startswith("ws://") and not any(h in gw for h in ["localhost", "127.0.0.1"]):
             new_cfg["CLOUD_GATEWAY_URL"] = "wss://" + gw[5:]
@@ -1494,13 +1863,18 @@ class VoronMainWindow(tk.Tk):
             self.var_cfg_gateway.set(new_cfg["CLOUD_GATEWAY_URL"])
 
         save_agent_env(new_cfg)
-        self.lbl_save_status.configure(text="Configurações salvas. Reiniciando agente...", fg=C_AMBER)
+        self.btn_save_settings.configure(state="disabled", text="Reiniciando...")
+        self.lbl_save_status.configure(text="Configurações salvas. Reiniciando agente...", text_color=C_AMBER_TEXT)
 
         def worker():
             self.controller.restart_process()
             time.sleep(2)
             self.controller.update_health_cycle()
-            self.after(0, lambda: self.lbl_save_status.configure(text="✓ Agente reiniciado e operando com novas configurações!", fg=C_GREEN))
+            def done():
+                self.btn_save_settings.configure(state="normal", text="Salvar e reiniciar agente")
+                self.lbl_save_status.configure(text="Configurações aplicadas e agente reiniciado.", text_color=C_GREEN_TEXT)
+                self._update_ui_state()
+            self.after(0, done)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1510,23 +1884,62 @@ class VoronMainWindow(tk.Tk):
     def _toggle_pause(self):
         if self.controller.is_paused:
             self.controller.resume_agent()
-            self.btn_pause_toggle.configure(text="⏸ Pausar Agente")
         else:
             self.controller.pause_agent()
-            self.btn_pause_toggle.configure(text="▶️ Iniciar Agente")
         self._update_ui_state()
 
+    def _restart_agent_ui(self):
+        self.btn_restart.configure(state="disabled", text="...")
+        def worker():
+            self.controller.restart_process()
+            time.sleep(1.5)
+            self.controller.update_health_cycle()
+            def done():
+                self.btn_restart.configure(state="normal", text="Reiniciar")
+                self._update_ui_state()
+            self.after(0, done)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _check_update_now_ui(self):
+        self.btn_check_update.configure(state="disabled", text="Verificando...")
+        self.lbl_update_feedback.configure(text="Consultando servidor de releases...", text_color=C_AMBER_TEXT)
+
+        def worker():
+            ok, msg = self.controller.check_remote_update_now()
+            def done():
+                self.btn_check_update.configure(state="normal", text="Verificar atualização agora")
+                if ok:
+                    has_new = bool((self.controller.update_info or {}).get("has_update"))
+                    self.lbl_update_feedback.configure(text=msg, text_color=C_AMBER_TEXT if has_new else C_GREEN_TEXT)
+                else:
+                    self.lbl_update_feedback.configure(text=msg, text_color=C_RED_TEXT)
+                self._update_ui_state()
+            self.after(0, done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _run_full_diagnostic(self):
-        self.btn_run_diagnostic.configure(state=tk.DISABLED, text="Testando conexões...")
-        self.lbl_diag_feedback.configure(text="Executando testes em paralelo...", fg=C_AMBER)
+        self.btn_run_diagnostic.configure(state="disabled", text="Testando conexões...")
+        self.lbl_diag_feedback.configure(text="Executando verificação do túnel e do banco Firebird...", text_color=C_AMBER_TEXT)
 
         def worker():
             self.controller.update_health_cycle()
             ok_fb, msg_fb = self.controller.test_firebird_connection()
             def done():
-                self.btn_run_diagnostic.configure(state=tk.NORMAL, text="🔄 Testar Todas as Conexões Agora")
-                status_sum = "✓ Conexões verificadas com sucesso!" if (self.controller.is_connected and ok_fb) else "⚠️ Alertas encontrados no diagnóstico."
-                self.lbl_diag_feedback.configure(text=status_sum, fg=C_GREEN if (self.controller.is_connected and ok_fb) else C_AMBER)
+                self.btn_run_diagnostic.configure(state="normal", text="Testar todas as conexões")
+                if self.controller.is_connected and ok_fb:
+                    lat = f" ({self.controller.gateway_latency_ms} ms)" if self.controller.gateway_latency_ms else ""
+                    self.lbl_diag_feedback.configure(
+                        text=f"Tudo operacional — Túnel online{lat}. {msg_fb}",
+                        text_color=C_GREEN_TEXT,
+                    )
+                else:
+                    gw_msg = "Túnel online" if self.controller.is_connected else f"Túnel: {self.controller.status_text}"
+                    fb_short = msg_fb.replace("\n", " ")[:120]
+                    self.lbl_diag_feedback.configure(
+                        text=f"{gw_msg}  •  {fb_short}",
+                        text_color=C_AMBER_TEXT,
+                    )
                 self._update_ui_state()
             self.after(0, done)
 
@@ -1537,73 +1950,72 @@ class VoronMainWindow(tk.Tk):
         self.after(2500, self._ui_health_poll)
 
     def _update_ui_state(self):
-        # Atualiza Status Pill do Header
-        color_map = {
-            "green": (C_GREEN, "Online (Túnel Conectado)"),
-            "yellow": (C_AMBER, self.controller.status_text),
-            "red": (C_RED, "Desconectado"),
-            "gray": (C_GRAY, "Agente Pausado"),
+        # Status pill no header
+        badge_map = {
+            "green": (C_GREEN_SOFT, C_GREEN, C_GREEN_TEXT, "Online — Túnel conectado"),
+            "yellow": (C_AMBER_SOFT, C_AMBER, C_AMBER_TEXT, self.controller.status_text),
+            "red": (C_RED_SOFT, C_RED, C_RED_TEXT, "Agente parado"),
+            "gray": (C_GRAY_SOFT, C_GRAY, C_TEXT_MUTED, "Agente pausado"),
         }
-        badge_color, badge_text = color_map.get(self.controller.status_badge, (C_AMBER, self.controller.status_text))
-        self.lbl_status_dot.configure(fg=badge_color)
-        self.lbl_status_text.configure(text=badge_text)
+        bg, dot_fg, txt_fg, txt = badge_map.get(
+            self.controller.status_badge, (C_AMBER_SOFT, C_AMBER, C_AMBER_TEXT, self.controller.status_text)
+        )
+        self.status_pill_frame.configure(fg_color=bg)
+        self.lbl_status_dot.configure(text_color=dot_fg)
+        self.lbl_status_text.configure(text=txt, text_color=txt_fg)
 
-        # Atualiza Botão de Pausar / Iniciar
-        if self.controller.is_paused:
-            self.btn_pause_toggle.configure(text="▶️ Iniciar Agente")
-        else:
-            self.btn_pause_toggle.configure(text="⏸ Pausar Agente")
+        self.btn_pause_toggle.configure(text="Iniciar" if self.controller.is_paused else "Pausar")
+        self.lbl_hdr_subtitle.configure(text=f"Agente v{self.controller.version}  •  Tray v{TRAY_APP_VERSION}")
 
-        # Atualiza Cards de Métricas
-        if hasattr(self, '_metric_labels'):
-            # Card Tunnel
-            t_status = "Online (Conectado)" if self.controller.is_connected else "Conectando..." if self.controller.is_backend_reachable else "Offline"
-            self._metric_labels["card_tunnel_status"].configure(text=t_status, fg=C_GREEN if self.controller.is_connected else C_AMBER)
+        # KPIs
+        if hasattr(self, "_kpi_widgets"):
+            t_hero = "Conectado" if self.controller.is_connected else "Conectando" if self.controller.is_backend_reachable else "Offline"
+            t_color = C_GREEN_TEXT if self.controller.is_connected else C_AMBER_TEXT if self.controller.is_backend_reachable else C_RED_TEXT
+            self._kpi_widgets["tunnel_hero"].configure(text=t_hero, text_color=t_color)
+            lat = f"{self.controller.gateway_latency_ms} ms" if self.controller.gateway_latency_ms is not None else "-- ms"
             short_url = self.controller.backend_url.replace("https://", "").replace("http://", "")
-            self._metric_labels["card_tunnel_url"].configure(text=short_url[:22])
-            lat = f"{self.controller.gateway_latency_ms} ms" if self.controller.gateway_latency_ms else "-- ms"
-            self._metric_labels["card_tunnel_latency"].configure(text=lat)
+            self._kpi_widgets["tunnel_r0"].configure(text=lat)
+            self._kpi_widgets["tunnel_r1"].configure(text=short_url[:26])
 
-            # Card Firebird
             fb_stat = self.controller.firebird_status
-            self._metric_labels["card_fb_status"].configure(text=fb_stat, fg=C_GREEN if "Online" in fb_stat else C_AMBER)
+            fb_hero = "Online" if "Online" in fb_stat else "Erro" if "Erro" in fb_stat else "Não verificado"
+            fb_color = C_GREEN_TEXT if "Online" in fb_stat else C_RED_TEXT if "Erro" in fb_stat else C_AMBER_TEXT
+            self._kpi_widgets["fb_hero"].configure(text=fb_hero, text_color=fb_color)
             sales = f"{self.controller.firebird_sales_count:,}" if self.controller.firebird_sales_count is not None else "--"
-            self._metric_labels["card_fb_sales"].configure(text=sales)
-            self._metric_labels["card_fb_last"].configure(text=str(self.controller.firebird_last_sale or "--"))
+            self._kpi_widgets["fb_r0"].configure(text=sales)
+            self._kpi_widgets["fb_r1"].configure(text=str(self.controller.firebird_last_sale or "--"))
 
-            # Card Agente
             mode_str, pid_str, uptime_str, is_act = self.controller.get_agent_process_info()
-            self._metric_labels["card_ag_mode"].configure(
-                text=mode_str,
-                fg=C_GREEN if is_act else C_AMBER if mode_str == "Pausado" else C_RED
+            self._kpi_widgets["ag_hero"].configure(
+                text=f"v{self.controller.version}",
+                text_color=C_TEXT_MAIN if is_act else C_AMBER_TEXT if mode_str == "Pausado" else C_RED_TEXT,
             )
-            self._metric_labels["card_ag_uptime"].configure(text=uptime_str)
-            self._metric_labels["card_ag_pid"].configure(text=f"v{self.controller.version} • PID {pid_str}")
+            self._kpi_widgets["ag_r0"].configure(text=f"{mode_str} • PID {pid_str}")
+            self._kpi_widgets["ag_r1"].configure(text=uptime_str)
 
+        # Card de Atualizações
+        if hasattr(self, "_upd_labels"):
             upd = self.controller.update_info or {}
             last_upd = upd.get("last_updated_display", "Instalação inicial")
             last_chk = upd.get("last_checked_display", "Aguardando...")
             state_txt = upd.get("update_state_text", "Pendente")
-            upd_color = C_AMBER if upd.get("has_update") else C_RED if upd.get("last_update_result") in ("rollback", "failed") else C_TEXT_MAIN
 
-            if "card_ag_last_update" in self._metric_labels:
-                self._metric_labels["card_ag_last_update"].configure(
-                    text=last_upd,
-                    fg=C_GREEN if upd.get("last_update_result") == "success" else upd_color
-                )
-            if "card_ag_last_check" in self._metric_labels:
-                self._metric_labels["card_ag_last_check"].configure(
-                    text=f"{last_chk} • {state_txt}",
-                    fg=C_AMBER if upd.get("has_update") else C_TEXT_MUTED
-                )
-            if hasattr(self, "lbl_hdr_subtitle"):
-                self.lbl_hdr_subtitle.configure(text=f"Agente v{self.controller.version} • Tray v{TRAY_APP_VERSION}")
+            self._upd_labels["agent_ver"].configure(text=f"v{self.controller.version}")
+            self._upd_labels["tray_ver"].configure(text=f"v{TRAY_APP_VERSION}")
+            self._upd_labels["last_upd"].configure(
+                text=last_upd,
+                text_color=C_GREEN_TEXT if upd.get("last_update_result") == "success" else C_RED_TEXT if upd.get("last_update_result") in ("rollback", "failed") else C_TEXT_MAIN,
+            )
+            self._upd_labels["last_chk"].configure(
+                text=f"{last_chk} • {state_txt}",
+                text_color=C_AMBER_TEXT if upd.get("has_update") else C_TEXT_MUTED,
+            )
 
     def _ui_logs_poll(self):
         log_path = os.path.join(LOGS_DIR, "agent.log")
         if os.path.exists(log_path):
             try:
-                with open(log_path, 'r', encoding='utf-8', errors='replace') as f:
+                with open(log_path, "r", encoding="utf-8", errors="replace") as f:
                     f.seek(self._log_file_pos)
                     lines = f.readlines()
                     self._log_file_pos = f.tell()
@@ -1637,7 +2049,7 @@ class VoronMainWindow(tk.Tk):
         if not query:
             return
 
-        self.txt_logs.tag_configure("HIGHLIGHT", background="#3b82f6", foreground="#ffffff")
+        self.txt_logs.tag_configure("HIGHLIGHT", background="#059669", foreground="#ffffff")
         start = "1.0"
         while True:
             pos = self.txt_logs.search(query, start, stopindex=tk.END, nocase=True)
@@ -1661,7 +2073,7 @@ class VoronMainWindow(tk.Tk):
     def _open_logs_in_notepad(self):
         log_path = os.path.join(LOGS_DIR, "agent.log")
         if not os.path.exists(log_path):
-            with open(log_path, 'w', encoding='utf-8') as f:
+            with open(log_path, "w", encoding="utf-8") as f:
                 f.write("Log do Voron Agente iniciado.\n")
         subprocess.Popen(["notepad.exe", log_path])
 
@@ -1673,11 +2085,13 @@ class VoronMainWindow(tk.Tk):
     def show_from_tray(self):
         self.deiconify()
         try:
-            self.state('normal')
+            self.state("normal")
         except Exception:
             pass
+        self._apply_dark_titlebar()
         self.lift()
         self.focus_force()
+
 
 # ==============================================================================
 # INTEGRAÇÃO COM TRAY E CICLO PRINCIPAL

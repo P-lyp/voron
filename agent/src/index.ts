@@ -29,7 +29,7 @@ function resolveInstalledAgentVersion(configVersion?: string): string {
     }
   }
 
-  return configVersion || process.env.AGENT_VERSION || '3.2.0';
+  return configVersion || process.env.AGENT_VERSION || '3.3.0';
 }
 
 const config = loadVoronConfig();

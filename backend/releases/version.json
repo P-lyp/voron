@@ -1,24 +1,24 @@
 {
   "name": "Voron - Agente Local",
-  "version": "3.2.0",
-  "sha256": "56f92b3668f1e9e8885cbfe19dbba6bcb13fe38251d84fbfb198b8bc594b5ad3",
+  "version": "3.3.0",
+  "sha256": "2e3d77861812adac6c88d671bafb33ee86eb9f9f8324a2743610bc3c58a26f90",
   "sizeBytes": 131446,
-  "releaseDate": "2026-12-21T19:03:29.716Z",
+  "releaseDate": "2026-12-21T19:20:45.945Z",
   "isMandatory": false,
   "downloadUrl": "/api/agent/update/download",
   "changelog": [
-    "Release Voron - Agente Local v3.2.0",
+    "Release Voron - Agente Local v3.3.0",
     "Compatibilidade nativa com Firebird 5.0 (TGA.FDB)",
     "Suporte a auto-update atomico com rollback seguro e healthcheck",
     "Executavel VoronTray e servico Voron aprimorados"
   ],
   "tray": {
-    "version": "3.2.0",
-    "sha256": "8c8f2982894b659fe84927411ec894f580bd87f233070565ca58b0c4f1e17af7",
-    "sizeBytes": 28699043,
-    "downloadUrl": "https://lxucntgxipmpjjdlkgmi.supabase.co/storage/v1/object/public/agent-releases/VoronTray-v3.2.0.exe",
-    "releaseDate": "2026-12-21T19:03:24.030Z",
-    "sourceHash": "3af25896a44b7cc33b58931aa2b9a3749e4ce90368a957afcaa7ddbc023edf6b"
+    "version": "3.3.0",
+    "sha256": "b4325ae016bc383a0baf9cc26afb076e7c8dec25298dc21f392b5487b35c0668",
+    "sizeBytes": 29261194,
+    "downloadUrl": "https://lxucntgxipmpjjdlkgmi.supabase.co/storage/v1/object/public/agent-releases/VoronTray-v3.3.0.exe",
+    "releaseDate": "2026-12-21T19:20:41.424Z",
+    "sourceHash": "36dc2b1ed13aa99699b6ffa7974d7448676711c7758cd742dbcdc78390d5a591"
   },
   "installerUrl": "https://lxucntgxipmpjjdlkgmi.supabase.co/storage/v1/object/public/agent-releases/Setup-Voron-Agente-latest.exe"
 }
