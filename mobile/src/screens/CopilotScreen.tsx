@@ -51,6 +51,7 @@ interface CopilotScreenProps {
 
 export const CopilotScreen: React.FC<CopilotScreenProps> = ({
   companyId = 'empresa-piloto-001',
+  companyName,
   userName,
   userRole = 'diretor',
   rolePermissions,
@@ -494,15 +495,29 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
           </div>
         ) : (
           <div className="space-y-5 pb-2">
-            {messages.map((msg) => (
-              <ChatMessageBubble
-                key={msg.id}
-                message={msg}
-                isPrivacyMode={isPrivacyMode}
-                isStreaming={isSending && streamingMsgId === msg.id}
-                statusLabel={streamingMsgId === msg.id ? statusLabel : null}
-              />
-            ))}
+            {messages.map((msg, idx) => {
+              let userPrompt: string | undefined;
+              if (msg.role === 'assistant') {
+                for (let i = idx - 1; i >= 0; i--) {
+                  if (messages[i].role === 'user') {
+                    userPrompt = messages[i].content;
+                    break;
+                  }
+                }
+              }
+              return (
+                <ChatMessageBubble
+                  key={msg.id}
+                  message={msg}
+                  isPrivacyMode={isPrivacyMode}
+                  isStreaming={isSending && streamingMsgId === msg.id}
+                  statusLabel={streamingMsgId === msg.id ? statusLabel : null}
+                  companyName={companyName}
+                  userName={userName}
+                  userPrompt={userPrompt}
+                />
+              );
+            })}
           </div>
         )}
       </div>

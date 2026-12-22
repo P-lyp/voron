@@ -1,9 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { ChatContentBlock, ChatMessageDTO } from '@ai-db/shared';
-import { Check, ChevronDown, Copy, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, Copy, FileDown, Loader2 } from 'lucide-react';
 import { VoronLogo } from '../VoronLogo.js';
 import { ChatRichBlocks } from './ChatRichBlocks.js';
-import { formatChatMessageForCopy, maskPrivacyCurrency } from '../../utils/chatBlocks.js';
+import {
+  formatChatMessageForCopy,
+  isReportableChatMessage,
+  maskPrivacyCurrency,
+} from '../../utils/chatBlocks.js';
 import { triggerHaptic } from '../../utils/haptics.js';
 
 const INLINE_TOKEN_REGEX = /(\*\*[^*]+\*\*|\*[^\s*](?:[^*\n]*[^\s*])?\*|`[^`]+`)/g;
@@ -104,6 +108,9 @@ interface ChatMessageBubbleProps {
   isPrivacyMode: boolean;
   isStreaming?: boolean;
   statusLabel?: string | null;
+  companyName?: string;
+  userName?: string;
+  userPrompt?: string;
 }
 
 /**
@@ -145,9 +152,13 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
   isPrivacyMode,
   isStreaming = false,
   statusLabel = null,
+  companyName,
+  userName,
+  userPrompt,
 }) => {
   const [copied, setCopied] = useState(false);
   const [criteriaOpen, setCriteriaOpen] = useState(false);
+  const [pdfStatus, setPdfStatus] = useState<'idle' | 'generating' | 'shared' | 'downloaded' | 'error'>('idle');
 
   const { visualBlocks, criteriaBlock } = useMemo(() => {
     const all = message.blocks || [];
@@ -187,6 +198,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
 
   const hasVisualBlocks = visualBlocks.length > 0;
   const canCopy = Boolean(message.content || hasVisualBlocks);
+  const canExportPdf = useMemo(() => isReportableChatMessage(message), [message]);
 
   const handleCopy = async () => {
     triggerHaptic(6);
@@ -198,6 +210,29 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
       setTimeout(() => setCopied(false), 1800);
     } catch {
       // silencioso
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (pdfStatus === 'generating') return;
+    triggerHaptic(8);
+    setPdfStatus('generating');
+    try {
+      const { exportChatMessageToPdf } = await import('../../utils/pdfReport.js');
+      const result = await exportChatMessageToPdf(message, {
+        companyName,
+        userName,
+        userPrompt,
+      });
+      if (result === 'cancelled') {
+        setPdfStatus('idle');
+        return;
+      }
+      setPdfStatus(result);
+      setTimeout(() => setPdfStatus('idle'), 2000);
+    } catch {
+      setPdfStatus('error');
+      setTimeout(() => setPdfStatus('idle'), 2000);
     }
   };
 
@@ -252,25 +287,64 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(({
 
         {!isStreaming && canCopy && (
           <div className="mt-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={handleCopy}
-                aria-label="Copiar resposta"
-                className="min-h-[44px] px-2 -ml-2 rounded-xl text-[12px] font-medium text-stone-500 hover:text-[#0f3928] inline-flex items-center gap-1.5 active:scale-95 transition-[transform,color] cursor-pointer"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-[#0f3928]" />
-                    <span className="text-[#0f3928]">Copiado</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copiar</span>
-                  </>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  aria-label="Copiar resposta"
+                  className="min-h-[44px] px-2 -ml-2 rounded-xl text-[12px] font-medium text-stone-500 hover:text-[#0f3928] inline-flex items-center gap-1.5 active:scale-95 transition-[transform,color] cursor-pointer"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#0f3928]" />
+                      <span className="text-[#0f3928]">Copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copiar</span>
+                    </>
+                  )}
+                </button>
+
+                {canExportPdf && (
+                  <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    disabled={pdfStatus === 'generating'}
+                    aria-label="Exportar e compartilhar relatório em PDF"
+                    className="min-h-[44px] px-2.5 rounded-xl text-[12px] font-medium text-stone-500 hover:text-[#0f3928] inline-flex items-center gap-1.5 active:scale-95 transition-[transform,color] cursor-pointer disabled:opacity-60"
+                  >
+                    {pdfStatus === 'generating' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" />
+                        <span>Gerando...</span>
+                      </>
+                    ) : pdfStatus === 'shared' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#0f3928]" />
+                        <span className="text-[#0f3928]">Compartilhado</span>
+                      </>
+                    ) : pdfStatus === 'downloaded' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#0f3928]" />
+                        <span className="text-[#0f3928]">PDF salvo</span>
+                      </>
+                    ) : pdfStatus === 'error' ? (
+                      <>
+                        <FileDown className="w-3.5 h-3.5 text-rose-700" />
+                        <span className="text-rose-700">Tentar PDF</span>
+                      </>
+                    ) : (
+                      <>
+                        <FileDown className="w-3.5 h-3.5" />
+                        <span>PDF</span>
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+              </div>
 
               {criteriaBlock ? (
                 <button

@@ -318,3 +318,23 @@ export function formatMessageForHistory(message: ChatMessageDTO): string {
   const blockContext = `[Dados exibidos na interface: ${summaries.join(' | ')}]`;
   return base ? `${base}\n${blockContext}` : blockContext;
 }
+
+/**
+ * Indica se a resposta da IA contém blocos estruturados adequados
+ * para exportação em relatório executivo PDF.
+ */
+export function isReportableChatMessage(message: ChatMessageDTO): boolean {
+  if (message.role !== 'assistant' || !Array.isArray(message.blocks) || message.blocks.length === 0) {
+    return false;
+  }
+
+  return message.blocks.some((block) => {
+    if (block.type === 'kpi_summary') return true;
+    if (block.type === 'record_list') return block.items.length > 0;
+    if (block.type === 'chart_bar') return block.items.length > 0;
+    if (block.type === 'table') return block.rows.length > 0;
+    if (block.type === 'product_list') return block.items.length > 0;
+    if (block.type === 'customer_list') return block.customers.length > 0;
+    return false;
+  });
+}

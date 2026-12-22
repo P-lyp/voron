@@ -12,6 +12,8 @@
     "@ai-db/shared": "*",
     "@supabase/supabase-js": "^2.117.2",
     "clsx": "^2.1.1",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.468.0",
     "react": "^19.3.0-canary-7c6ac13e-20260929",
     "react-dom": "^19.3.0-canary-7c6ac13e-20260929",
