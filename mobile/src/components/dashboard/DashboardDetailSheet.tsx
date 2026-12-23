@@ -14,6 +14,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import {
+  BranchOptionDTO,
   DashboardDetailType,
   DashboardPeriod,
   DashboardDetailsResponseDTO,
@@ -23,6 +24,7 @@ import {
 import { fetchDashboardDetails } from '../../services/api.js';
 import { formatCurrency, formatDate } from '../../utils/formatters.js';
 import { useSwipeDownToClose } from '../../utils/useSwipeDownToClose.js';
+import { getBranchColor } from '../../utils/branchColors.js';
 
 interface DashboardDetailSheetProps {
   isOpen: boolean;
@@ -34,6 +36,11 @@ interface DashboardDetailSheetProps {
   periodLabel: string;
   isPrivacyMode: boolean;
   companyId?: string;
+  codFilial?: number | null;
+  activeBranchLabel?: string | null;
+  availableFiliais?: BranchOptionDTO[];
+  canViewAllFiliais?: boolean;
+  branchColorMap?: Map<number, string>;
 }
 
 export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
@@ -46,8 +53,14 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
   periodLabel,
   isPrivacyMode,
   companyId = 'empresa-piloto-001',
+  codFilial = null,
+  activeBranchLabel = null,
+  availableFiliais = [],
+  canViewAllFiliais = false,
+  branchColorMap,
 }) => {
   const [activeType, setActiveType] = useState<DashboardDetailType>(initialType);
+  const [drawerFilial, setDrawerFilial] = useState<number | null>(codFilial);
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [statusFilter, setStatusFilter] = useState<string>('TODOS');
@@ -67,15 +80,16 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
 
   const { sheetRef, backdropRef, closeWithAnimation, dragHandleProps, sheetStyle } = useSwipeDownToClose({ onClose });
 
-  // Sincroniza tipo inicial ao abrir o sheet
+  // Sincroniza tipo inicial e filial ao abrir o sheet
   useEffect(() => {
     if (isOpen) {
       setActiveType(initialType);
+      setDrawerFilial(codFilial);
       setSearchTerm('');
       setStatusFilter('TODOS');
       setError(null);
     }
-  }, [isOpen, initialType]);
+  }, [isOpen, initialType, codFilial]);
 
   // Carrega os detalhes via API sob demanda
   useEffect(() => {
@@ -94,7 +108,9 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
           customStartDate,
           customEndDate,
           undefined,
-          activeType === 'orcamentos' ? statusFilter : undefined
+          activeType === 'orcamentos' ? statusFilter : undefined,
+          undefined,
+          drawerFilial
         );
         if (isMounted) {
           setData(res);
@@ -114,7 +130,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, activeType, period, customStartDate, customEndDate, statusFilter, companyId]);
+  }, [isOpen, activeType, period, customStartDate, customEndDate, statusFilter, companyId, drawerFilial]);
 
   // Bloqueio de rolagem do body quando o sheet estiver aberto
   useEffect(() => {
@@ -178,27 +194,40 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
 
   // Informações de tema por tipo
   const isFinancial = activeType === 'receber' || activeType === 'pagar';
+  const showBranchChips = availableFiliais.length > 1 && canViewAllFiliais;
+  const resolvedDrawerBranchLabel =
+    drawerFilial !== null
+      ? availableFiliais.find((b) => b.codfilial === drawerFilial)?.label ||
+        activeBranchLabel ||
+        `Filial ${drawerFilial}`
+      : showBranchChips || activeBranchLabel
+      ? 'Todas as filiais'
+      : null;
+  const headerSubtitle = resolvedDrawerBranchLabel
+    ? `${periodLabel} · ${resolvedDrawerBranchLabel}`
+    : periodLabel;
+  const showInlineBranchName = Boolean(resolvedDrawerBranchLabel && drawerFilial === null);
 
   const getHeaderInfo = () => {
     switch (activeType) {
       case 'faturamento':
         return {
           title: 'Pedidos Faturados',
-          subtitle: `Relação de vendas concluídas • ${periodLabel}`,
+          subtitle: headerSubtitle,
           icon: TrendingUp,
           iconBg: 'bg-emerald-50 border-emerald-600/20 text-emerald-800',
         };
       case 'orcamentos':
         return {
           title: 'Orçamentos & Cotações',
-          subtitle: `Propostas e pipeline comercial • ${periodLabel}`,
+          subtitle: headerSubtitle,
           icon: FileText,
           iconBg: 'bg-amber-50 border-amber-600/20 text-amber-800',
         };
       case 'receber':
         return {
           title: 'Contas a Receber',
-          subtitle: `Títulos a receber pendentes • ${periodLabel}`,
+          subtitle: headerSubtitle,
           icon: ArrowDownLeft,
           iconBg: 'bg-emerald-50 border-emerald-600/20 text-emerald-800',
         };
@@ -206,7 +235,7 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
       default:
         return {
           title: 'Contas a Pagar',
-          subtitle: `Compromissos financeiros a pagar • ${periodLabel}`,
+          subtitle: headerSubtitle,
           icon: ArrowUpRight,
           iconBg: 'bg-amber-50 border-amber-600/20 text-amber-900',
         };
@@ -305,6 +334,51 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                 <span className="truncate">A Pagar</span>
               </button>
             </div>
+          </div>
+        )}
+
+        {/* 2b. Filtro rápido por filial (até 3 filiais, padrão Apple HIG / M3) */}
+        {showBranchChips && (
+          <div className="px-5 pt-2.5 pb-1.5 shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-stone-100 bg-white">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                setDrawerFilial(null);
+              }}
+              className={`shrink-0 min-h-[44px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all active:scale-95 cursor-pointer flex items-center justify-center ${
+                drawerFilial === null
+                  ? 'bg-[#0f3928] text-white font-bold shadow-xs'
+                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200/80'
+              }`}
+            >
+              Todas
+            </button>
+            {availableFiliais.map((branch) => {
+              const isSelected = drawerFilial === branch.codfilial;
+              const dotColor = getBranchColor(branch.codfilial, branchColorMap);
+              return (
+                <button
+                  key={branch.codfilial}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    setDrawerFilial(branch.codfilial);
+                  }}
+                  className={`shrink-0 min-h-[44px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-[#0f3928] text-white font-bold shadow-xs'
+                      : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: isSelected ? '#6ee7b7' : dotColor }}
+                  />
+                  <span>{branch.label}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -450,7 +524,9 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                     customStartDate,
                     customEndDate,
                     undefined,
-                    activeType === 'orcamentos' ? statusFilter : undefined
+                    activeType === 'orcamentos' ? statusFilter : undefined,
+                    undefined,
+                    drawerFilial
                   )
                     .then((res) => {
                       setData(res);
@@ -474,17 +550,17 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                 const isPartial = order.statusPedido === 'P';
 
                 return (
-                  <div key={order.idMov} className="list-item-virtual py-3.5 flex items-start justify-between gap-3 group">
-                    <div className="flex-1 min-w-0">
-                      {/* Linha 1: Número e Badges sutis */}
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className="text-[12px] font-mono font-bold text-stone-700 bg-stone-100 px-2 py-0.5 rounded-md">
+                  <div key={order.idMov} className="list-item-virtual py-3.5 space-y-1">
+                    {/* Linha 1: Número, status, data (esquerda) e Valor (direita) */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <span className="text-[12px] font-mono font-bold text-stone-700 bg-stone-100 px-2 py-0.5 rounded-md whitespace-nowrap">
                           #{order.numeroMov || order.idMov}
                         </span>
 
                         {activeType === 'orcamentos' && (
                           <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap ${
                               isConverted
                                 ? 'bg-emerald-50 text-emerald-800'
                                 : isPartial
@@ -497,37 +573,47 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                         )}
 
                         {order.dataEmissao && (
-                          <span className="text-[11px] text-stone-400 font-medium">
+                          <span className="text-[11px] text-stone-400 font-medium whitespace-nowrap">
                             {formatDate(order.dataEmissao)}
                           </span>
                         )}
                       </div>
 
-                      {/* Linha 2: Nome do Cliente com hierarquia limpa (Anti Box-in-a-Box) */}
-                      <h4 className="text-[13px] sm:text-[14px] font-bold text-[#102419] leading-snug truncate">
-                        {order.nomeCliente}
-                      </h4>
-
-                      {/* Linha 3: Vendedor ou tipo de movimento */}
-                      <div className="flex items-center gap-2 mt-0.5 text-[11px] text-stone-500 truncate">
-                        {order.vendedor && (
-                          <span>Vendedor: {order.vendedor}</span>
-                        )}
-                        {order.tipoMovimento && (
-                          <>
-                            <span className="text-stone-300">•</span>
-                            <span className="truncate">{order.tipoMovimento}</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Valor Monetário em Destaque Alinhado à Direita */}
-                    <div className="text-right shrink-0 pt-0.5">
-                      <span className="text-[14px] sm:text-[15px] font-bold font-mono text-[#09291b] leading-tight block">
+                      <span className="text-[14px] sm:text-[15px] font-bold font-mono text-[#09291b] leading-tight shrink-0 tabular-nums">
                         {formatCurrency(order.valorLiquido, isPrivacyMode)}
                       </span>
                     </div>
+
+                    {/* Linha 2: Nome do Cliente ocupando 100% da largura */}
+                    <h4 className="text-[13px] sm:text-[14px] font-bold text-[#102419] leading-snug truncate">
+                      {order.nomeCliente}
+                    </h4>
+
+                    {/* Linha 3: Metadados em 100% da largura, sem ponto órfão */}
+                    {(order.nomeFilial && showInlineBranchName) || order.vendedor || order.tipoMovimento ? (
+                      <div className="flex items-center gap-x-2 gap-y-0.5 text-[11px] text-stone-500 flex-wrap">
+                        {showInlineBranchName && order.nomeFilial && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-stone-700 whitespace-nowrap">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: getBranchColor(order.codFilial, branchColorMap) }}
+                            />
+                            {order.nomeFilial}
+                          </span>
+                        )}
+                        {order.vendedor && (
+                          <span className="whitespace-nowrap">
+                            {showInlineBranchName && order.nomeFilial ? '· ' : ''}Vend. {order.vendedor}
+                          </span>
+                        )}
+                        {order.tipoMovimento && (
+                          <span className="whitespace-nowrap">
+                            {(showInlineBranchName && order.nomeFilial) || order.vendedor ? '· ' : ''}
+                            {order.tipoMovimento}
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })
@@ -553,12 +639,12 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                 const isReceivable = item.tipo === 'R';
 
                 return (
-                  <div key={item.idLan} className="list-item-virtual py-3.5 flex items-start justify-between gap-3 group">
-                    <div className="flex-1 min-w-0">
-                      {/* Linha 1: Vencimento & Tag */}
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  <div key={item.idLan} className="list-item-virtual py-3.5 space-y-1">
+                    {/* Linha 1: Tag e #ID (esquerda) e Valor aberto (direita) */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap ${
                             isReceivable
                               ? 'bg-emerald-50 text-emerald-800'
                               : 'bg-amber-50 text-amber-900'
@@ -567,36 +653,48 @@ export const DashboardDetailSheet: React.FC<DashboardDetailSheetProps> = ({
                           {isReceivable ? 'A Receber' : 'A Pagar'}
                         </span>
 
-                        <span className="text-[11px] font-medium text-stone-500 flex items-center gap-1">
-                          <Clock className="w-3 h-3 text-stone-400" />
-                          <span>Vence em {formatDate(item.dataVencimento)}</span>
-                        </span>
-
-                        <span className="text-[11px] font-mono text-stone-400">
+                        <span className="text-[11px] font-mono text-stone-400 whitespace-nowrap">
                           #{item.idLan}
                         </span>
                       </div>
 
-                      {/* Linha 2: Nome do Fornecedor / Cliente */}
-                      <h4 className="text-[13px] sm:text-[14px] font-bold text-[#12261b] leading-snug truncate">
-                        {item.nomeCfo}
-                      </h4>
-                    </div>
-
-                    {/* Valor Monetário */}
-                    <div className="text-right shrink-0 pt-0.5">
                       <span
-                        className={`text-[14px] sm:text-[15px] font-bold font-mono leading-tight block ${
+                        className={`text-[14px] sm:text-[15px] font-bold font-mono leading-tight shrink-0 tabular-nums ${
                           isReceivable ? 'text-emerald-950' : 'text-amber-950'
                         }`}
                       >
                         {formatCurrency(item.valorAberto, isPrivacyMode)}
                       </span>
+                    </div>
+
+                    {/* Linha 2: Nome do Fornecedor / Cliente em 100% da largura */}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h4 className="text-[13px] sm:text-[14px] font-bold text-[#12261b] leading-snug truncate">
+                        {item.nomeCfo}
+                      </h4>
                       {item.valorOriginal !== item.valorAberto && (
-                        <span className="text-[10px] text-stone-400 font-mono block mt-0.5">
+                        <span className="text-[10px] text-stone-400 font-mono shrink-0 whitespace-nowrap">
                           Orig: {formatCurrency(item.valorOriginal, isPrivacyMode)}
                         </span>
                       )}
+                    </div>
+
+                    {/* Linha 3: Filial (consolidado) + Vencimento sem ponto órfão */}
+                    <div className="flex items-center gap-x-2 gap-y-0.5 text-[11px] text-stone-500 flex-wrap">
+                      {showInlineBranchName && item.nomeFilial && (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-stone-700 whitespace-nowrap">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: getBranchColor(item.codFilial, branchColorMap) }}
+                          />
+                          {item.nomeFilial}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 font-medium whitespace-nowrap">
+                        {showInlineBranchName && item.nomeFilial ? '· ' : ''}
+                        <Clock className="w-3 h-3 text-stone-400 shrink-0" />
+                        <span>Vence em {formatDate(item.dataVencimento)}</span>
+                      </span>
                     </div>
                   </div>
                 );

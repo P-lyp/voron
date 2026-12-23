@@ -1,4 +1,5 @@
 import { supabase, getAuthenticatedSupabaseClient } from './supabase.js';
+import { invalidateBranchCache, normalizeAllowedFiliais } from './branchService.js';
 import {
   CompanyDTO,
   BusinessRules,
@@ -11,6 +12,7 @@ import {
   CustomerRegistrationRecord,
   CheckEmailResultDTO,
   DEFAULT_NOTIFICACOES_CONFIG,
+  FiliaisConfig,
 } from '@ai-db/shared';
 
 // Regras padrão de negócio (fallback caso o banco esteja indisponível)
@@ -120,6 +122,21 @@ export function normalizeBusinessRules(rules?: any): BusinessRules {
       exibirSaldoFisico: rules.itens?.exibirSaldoFisico !== undefined ? Boolean(rules.itens.exibirSaldoFisico) : true,
       exibirSaldoFiscal: Boolean(rules.itens?.exibirSaldoFiscal),
     },
+    filiais: rules.filiais
+      ? {
+          habilitado: rules.filiais.habilitado !== undefined ? Boolean(rules.filiais.habilitado) : true,
+          itens: Array.isArray(rules.filiais.itens)
+            ? rules.filiais.itens
+                .map((item: any) => ({
+                  codfilial: Number(item?.codfilial),
+                  nomeErp: item?.nomeErp ? String(item.nomeErp).trim() : undefined,
+                  apelido: item?.apelido ? String(item.apelido).trim() : undefined,
+                  ativa: item?.ativa !== undefined ? Boolean(item.ativa) : true,
+                }))
+                .filter((item: any) => Number.isInteger(item.codfilial) && item.codfilial > 0)
+            : [],
+        }
+      : undefined,
     notificacoes: {
       offline: {
         habilitado: rules.notificacoes?.offline?.habilitado !== undefined ? Boolean(rules.notificacoes.offline.habilitado) : DEFAULT_NOTIFICACOES_CONFIG.offline.habilitado,
@@ -509,6 +526,9 @@ export class CompanyService {
       visao_geral: {
         cards: businessRules.visao_geral?.cards || current.businessRules.visao_geral?.cards || DEFAULT_DASHBOARD_CARDS,
       },
+      filiais: businessRules.filiais !== undefined
+        ? (businessRules.filiais as FiliaisConfig)
+        : current.businessRules.filiais,
     };
 
     const client = userToken ? getAuthenticatedSupabaseClient(userToken) : supabase;
@@ -534,6 +554,7 @@ export class CompanyService {
           updatedAt: rpcData.updatedAt,
         };
         companyCache.set(slug, { company: updated, timestamp: Date.now() });
+        invalidateBranchCache(slug);
         return updated;
       }
       if (rpcErr) {
@@ -574,6 +595,7 @@ export class CompanyService {
     };
 
     companyCache.set(slug, { company: updated, timestamp: Date.now() });
+    invalidateBranchCache(slug);
     return updated;
   }
 
@@ -876,6 +898,7 @@ export class CompanyService {
             companyId: updated.company_id,
             role: updated.role,
             erpVendedorId: updated.erp_vendedor_id,
+            allowedFiliais: normalizeAllowedFiliais(updated.allowed_filiais),
             fullName: updated.full_name,
             email: cleanEmail,
             createdAt: updated.created_at,
@@ -889,6 +912,7 @@ export class CompanyService {
         companyId: existing.company_id,
         role: existing.role,
         erpVendedorId: existing.erp_vendedor_id,
+        allowedFiliais: normalizeAllowedFiliais(existing.allowed_filiais),
         fullName: existing.full_name,
         email: cleanEmail,
         createdAt: existing.created_at,
@@ -900,6 +924,7 @@ export class CompanyService {
     let role: UserRole = isMasterAdmin ? 'admin' : 'vendedor';
     let companyId: string | null = null;
     let erpVendedorId: string | null = null;
+    let allowedFiliais: number[] | null = null;
 
     if (!isMasterAdmin) {
       const { data: invite } = await supabase
@@ -914,6 +939,7 @@ export class CompanyService {
         companyId = invite.company_id;
         role = invite.role as UserRole;
         erpVendedorId = invite.erp_vendedor_id;
+        allowedFiliais = normalizeAllowedFiliais(invite.allowed_filiais);
 
         // Remove convite utilizado
         await supabase.from('company_invites').delete().eq('id', invite.id);
@@ -928,6 +954,7 @@ export class CompanyService {
         company_id: companyId,
         role,
         erp_vendedor_id: erpVendedorId,
+        allowed_filiais: allowedFiliais,
         full_name: resolvedName,
       })
       .select()
@@ -940,6 +967,7 @@ export class CompanyService {
         companyId,
         role,
         erpVendedorId,
+        allowedFiliais,
         fullName: resolvedName,
         email: cleanEmail,
         createdAt: new Date().toISOString(),
@@ -951,6 +979,7 @@ export class CompanyService {
       companyId: inserted.company_id,
       role: inserted.role,
       erpVendedorId: inserted.erp_vendedor_id,
+      allowedFiliais: normalizeAllowedFiliais(inserted.allowed_filiais),
       fullName: inserted.full_name,
       email: cleanEmail,
       createdAt: inserted.created_at,
@@ -984,6 +1013,7 @@ export class CompanyService {
       companyId: data.company_id,
       role: data.role,
       erpVendedorId: data.erp_vendedor_id,
+      allowedFiliais: normalizeAllowedFiliais(data.allowed_filiais),
       fullName: data.full_name,
       email: data.email,
       createdAt: data.created_at,
@@ -1031,6 +1061,7 @@ export class CompanyService {
         companyId: updatedProfile.company_id,
         role: updatedProfile.role,
         erpVendedorId: updatedProfile.erp_vendedor_id,
+        allowedFiliais: normalizeAllowedFiliais(updatedProfile.allowed_filiais),
         fullName: updatedProfile.full_name,
         email: updatedProfile.email,
         createdAt: updatedProfile.created_at,
@@ -1075,6 +1106,7 @@ export class CompanyService {
       companyId: u.company_id,
       role: u.role,
       erpVendedorId: u.erp_vendedor_id,
+      allowedFiliais: normalizeAllowedFiliais(u.allowed_filiais),
       fullName: u.full_name,
       email: u.email,
       createdAt: u.created_at,
@@ -1087,6 +1119,7 @@ export class CompanyService {
       email: inv.email,
       role: inv.role,
       erpVendedorId: inv.erp_vendedor_id,
+      allowedFiliais: normalizeAllowedFiliais(inv.allowed_filiais),
       createdAt: inv.created_at,
     }));
 
@@ -1097,7 +1130,8 @@ export class CompanyService {
     companySlug: string,
     email: string,
     role: UserRole,
-    erpVendedorId?: string
+    erpVendedorId?: string,
+    allowedFiliais?: number[] | null
   ): Promise<CompanyInviteDTO> {
     const company = await this.getCompanyBySlug(companySlug);
     if (!company || !company.id) {
@@ -1105,6 +1139,7 @@ export class CompanyService {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    const cleanFiliais = normalizeAllowedFiliais(allowedFiliais);
 
     // 1. Tenta via RPC com SECURITY DEFINER
     try {
@@ -1113,6 +1148,7 @@ export class CompanyService {
         p_email: cleanEmail,
         p_role: role,
         p_erp_vendedor_id: erpVendedorId || null,
+        p_allowed_filiais: cleanFiliais,
       });
       if (!rpcErr && rpcData) {
         return rpcData as CompanyInviteDTO;
@@ -1133,6 +1169,7 @@ export class CompanyService {
           company_id: company.id,
           role,
           erp_vendedor_id: erpVendedorId || null,
+          allowed_filiais: cleanFiliais,
           updated_at: new Date().toISOString(),
         })
         .eq('id', existingUser.id)
@@ -1145,6 +1182,7 @@ export class CompanyService {
         email: cleanEmail,
         role,
         erpVendedorId,
+        allowedFiliais: cleanFiliais,
         createdAt: new Date().toISOString(),
       };
     }
@@ -1156,6 +1194,7 @@ export class CompanyService {
         email: cleanEmail,
         role,
         erp_vendedor_id: erpVendedorId || null,
+        allowed_filiais: cleanFiliais,
       }, { onConflict: 'company_id,email' })
       .select()
       .single();
@@ -1170,6 +1209,7 @@ export class CompanyService {
       email: created.email,
       role: created.role,
       erpVendedorId: created.erp_vendedor_id,
+      allowedFiliais: normalizeAllowedFiliais(created.allowed_filiais),
       createdAt: created.created_at,
     };
   }
@@ -1188,13 +1228,21 @@ export class CompanyService {
     return !error;
   }
 
-  public async updateUserRole(userId: string, role: UserRole, erpVendedorId?: string): Promise<UserProfileDTO> {
+  public async updateUserRole(
+    userId: string,
+    role: UserRole,
+    erpVendedorId?: string,
+    allowedFiliais?: number[] | null
+  ): Promise<UserProfileDTO> {
+    const cleanFiliais = normalizeAllowedFiliais(allowedFiliais);
+
     // 1. Tenta via RPC com SECURITY DEFINER
     try {
       const { data: rpcData, error: rpcErr } = await supabase.rpc('update_user_role_rpc', {
         p_user_id: userId,
         p_role: role,
         p_erp_vendedor_id: erpVendedorId || null,
+        p_allowed_filiais: cleanFiliais,
       });
       if (!rpcErr && rpcData) {
         return rpcData as UserProfileDTO;
@@ -1207,6 +1255,7 @@ export class CompanyService {
       .update({
         role,
         erp_vendedor_id: erpVendedorId || null,
+        allowed_filiais: cleanFiliais,
         updated_at: new Date().toISOString(),
       })
       .eq('id', userId)
@@ -1222,6 +1271,7 @@ export class CompanyService {
       companyId: data.company_id,
       role: data.role,
       erpVendedorId: data.erp_vendedor_id,
+      allowedFiliais: normalizeAllowedFiliais(data.allowed_filiais),
       fullName: data.full_name,
       email: data.email,
       createdAt: data.created_at,

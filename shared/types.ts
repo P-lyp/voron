@@ -22,9 +22,17 @@ export type ToolName =
   | 'consultar_caixas_erp'
   | 'consultar_tipos_documento_erp'
   | 'consultar_extratos_formas_pagamento'
+  | 'consultar_filiais_erp'
   | 'executar_consulta_leitura_segura';
 
 // DTO de Consulta Direta de Itens do ERP
+export interface ItemBranchStockDTO {
+  codfilial: number;
+  nomeFilial: string;
+  saldoFisico: number;
+  saldoFiscal: number;
+}
+
 export interface ItemProdutoDTO {
   codigo: string;
   nome: string;
@@ -36,6 +44,7 @@ export interface ItemProdutoDTO {
   saldoFisico?: number; // Saldo 1 (Físico / Principal)
   saldoFiscal?: number; // Saldo 2 (Fiscal)
   codigoBarras?: string | null;
+  saldosPorFilial?: ItemBranchStockDTO[];
 }
 
 // Envelope de Envio (Express -> Agente Local)
@@ -181,6 +190,12 @@ export interface DashboardOverviewDTO {
   topProducts: DashboardTopProduct[];
   cardsConfig?: DashboardCardConfigItem[];
   paymentBreakdown?: DashboardPaymentBreakdownDTO;
+  activeFilial?: number | null;
+  availableFiliais?: BranchOptionDTO[];
+  canViewAllFiliais?: boolean;
+  branchBreakdown?: DashboardBranchBreakdownItemDTO[];
+  quotesBranchBreakdown?: DashboardQuotesBranchItemDTO[];
+  financeBranchBreakdown?: DashboardFinanceBranchItemDTO[];
   updatedAt: string;
   periodLabel?: string;
   periodDateRange?: {
@@ -189,6 +204,62 @@ export interface DashboardOverviewDTO {
   };
   dailyGoal?: number;
   dailyGoalEnabled?: boolean;
+}
+
+// DTOs de Multi-Filial (ERP TGA - GFILIAL / CODFILIAL)
+export interface ErpFilialDTO {
+  codfilial: number;
+  nomeFantasia: string;
+  nome?: string;
+  cidade?: string | null;
+  inativo?: string | boolean | null;
+}
+
+export interface FilialConfigItem {
+  codfilial: number;
+  nomeErp?: string;
+  apelido?: string;
+  ativa?: boolean;
+}
+
+export interface FiliaisConfig {
+  habilitado?: boolean;
+  itens: FilialConfigItem[];
+}
+
+export interface BranchOptionDTO {
+  codfilial: number;
+  label: string;
+  nomeErp?: string;
+  cidade?: string | null;
+}
+
+export interface DashboardBranchBreakdownItemDTO {
+  codfilial: number;
+  nomeFilial: string;
+  revenue: number;
+  salesCount: number;
+  percent: number;
+}
+
+export interface DashboardQuotesBranchItemDTO {
+  codfilial: number;
+  nomeFilial: string;
+  quotesTotal: number;
+  quotesCount: number;
+  quotesConvertedCount: number;
+  quotesConvertedTotal: number;
+  percent: number;
+}
+
+export interface DashboardFinanceBranchItemDTO {
+  codfilial: number;
+  nomeFilial: string;
+  receivables: number;
+  payables: number;
+  caixaSaldo?: number;
+  caixaEntradas?: number;
+  caixaSaidas?: number;
 }
 
 export interface ErpFormaPagamentoDTO {
@@ -262,6 +333,8 @@ export interface DashboardOrderItemDTO {
   nomeCliente: string;
   codCfo?: string;
   vendedor?: string;
+  codFilial?: number;
+  nomeFilial?: string;
 }
 
 export interface DashboardFinancialItemDTO {
@@ -272,6 +345,8 @@ export interface DashboardFinancialItemDTO {
   valorOriginal: number;
   valorAberto: number;
   statusLan: string;
+  codFilial?: number;
+  nomeFilial?: string;
 }
 
 // Lançamentos de Entrada em Caixa (FEXTRATO - Conferência de Caixa)
@@ -291,6 +366,8 @@ export interface DashboardSettledItemDTO {
   valorOriginal: number;
   valorBaixado: number;
   statusLan: string;
+  codFilial?: number;
+  nomeFilial?: string;
 }
 
 export interface DashboardDetailsResponseDTO {
@@ -695,6 +772,7 @@ export interface BusinessRules {
   timezone?: string;
   visao_geral?: VisaoGeralConfig;
   itens?: ItensConfig;
+  filiais?: FiliaisConfig;
   cadastro_clientes?: CadastroClientesConfig;
   notificacoes?: NotificacoesConfig;
 }
@@ -919,6 +997,7 @@ export interface CompanyInviteDTO {
   email: string;
   role: UserRole;
   erpVendedorId?: string | null;
+  allowedFiliais?: number[] | null;
   createdAt: string;
 }
 
@@ -927,6 +1006,7 @@ export interface UserProfileDTO {
   companyId: string | null;
   role: UserRole;
   erpVendedorId?: string | null;
+  allowedFiliais?: number[] | null;
   fullName: string;
   email?: string;
   createdAt: string;

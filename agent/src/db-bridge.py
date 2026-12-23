@@ -413,13 +413,91 @@ def resolve_codigos_tmv(params):
         
     return ["2.2.03"]
 
+def resolve_cod_filiais(params):
+    """Extrai e sanitiza codFilial/codFiliais estritamente como lista ordenada de inteiros positivos únicos."""
+    raw_values = []
+    cod_filiais = params.get("codFiliais")
+    if isinstance(cod_filiais, (list, tuple)):
+        raw_values.extend(cod_filiais)
+    elif cod_filiais is not None and str(cod_filiais).strip() != "":
+        raw_values.extend(str(cod_filiais).split(","))
+
+    cod_filial = params.get("codFilial")
+    if cod_filial is not None and str(cod_filial).strip() != "":
+        raw_values.append(cod_filial)
+
+    cleaned = set()
+    for val in raw_values:
+        try:
+            num = int(str(val).strip())
+            if num > 0:
+                cleaned.add(num)
+        except Exception:
+            continue
+    return sorted(cleaned)
+
+
+def build_filial_clause(alias, cod_filiais):
+    """Retorna (sql_fragment, params_list) para filtrar alias.CODFILIAL de forma parametrizada."""
+    if not cod_filiais:
+        return "", []
+    if len(cod_filiais) == 1:
+        return f"AND {alias}.CODFILIAL = ?", [int(cod_filiais[0])]
+    placeholders = ", ".join(["?"] * len(cod_filiais))
+    return f"AND {alias}.CODFILIAL IN ({placeholders})", [int(x) for x in cod_filiais]
+
+
 def handle_tool(tool_name, params):
-    if tool_name == "consultar_resumo_vendas":
+    if tool_name == "consultar_filiais_erp":
+        # Consulta segura exclusivamente de colunas não sensíveis da GFILIAL
+        sql_primary = """
+            SELECT
+                f.CODFILIAL,
+                COALESCE(NULLIF(TRIM(f.NOMEFANTASIA), ''), NULLIF(TRIM(f.NOME), ''), 'Filial ' || CAST(f.CODFILIAL AS VARCHAR(10))) AS NOMEFANTASIA,
+                TRIM(COALESCE(f.NOME, '')) AS NOME,
+                TRIM(COALESCE(f.CIDADE, '')) AS CIDADE,
+                f.INATIVO
+            FROM GFILIAL f
+            WHERE (f.INATIVO IS NULL OR f.INATIVO <> 'T')
+            ORDER BY f.CODFILIAL ASC
+        """
+        res = execute_query(sql_primary)
+        if res.get("success") and isinstance(res.get("data"), list):
+            return res
+
+        # Fallback para versões TGA sem colunas INATIVO/CIDADE
+        sql_fallback = """
+            SELECT
+                f.CODFILIAL,
+                COALESCE(NULLIF(TRIM(f.NOMEFANTASIA), ''), NULLIF(TRIM(f.NOME), ''), 'Filial ' || CAST(f.CODFILIAL AS VARCHAR(10))) AS NOMEFANTASIA,
+                TRIM(COALESCE(f.NOME, '')) AS NOME
+            FROM GFILIAL f
+            ORDER BY f.CODFILIAL ASC
+        """
+        res_fb = execute_query(sql_fallback)
+        if res_fb.get("success") and isinstance(res_fb.get("data"), list):
+            return res_fb
+
+        # Último fallback via TMOV
+        return execute_query("""
+            SELECT DISTINCT
+                v.CODFILIAL,
+                'Filial ' || CAST(v.CODFILIAL AS VARCHAR(10)) AS NOMEFANTASIA
+            FROM TMOV v
+            WHERE v.CODFILIAL IS NOT NULL
+            ORDER BY 1 ASC
+        """)
+
+    elif tool_name == "consultar_resumo_vendas":
         data_inicio, data_fim = resolve_period_dates(params)
         codigos_tmv = resolve_codigos_tmv(params)
         vendedor_id = params.get("vendedorId")
         tipo_operacao = str(params.get("tipoOperacao", "venda")).lower().strip()
         status_pedido = params.get("statusPedido")
+        cod_filiais = resolve_cod_filiais(params)
+        agrupar_por_filial = bool(params.get("agruparPorFilial", False))
+        if isinstance(params.get("agruparPorFilial"), str):
+            agrupar_por_filial = params.get("agruparPorFilial").lower().strip() in ("true", "1", "s", "sim")
         
         where_tmv = f"AND v.CODTMV IN ({', '.join(['?'] * len(codigos_tmv))})"
         sql_params = list(codigos_tmv)
@@ -427,6 +505,11 @@ def handle_tool(tool_name, params):
         if vendedor_id:
             where_tmv += " AND v.CODVEN1 = ?"
             sql_params.append(str(vendedor_id))
+
+        filial_clause, filial_params = build_filial_clause("v", cod_filiais)
+        if filial_clause:
+            where_tmv += f" {filial_clause}"
+            sql_params.extend(filial_params)
         
         where_date = ""
         if data_inicio and data_fim:
@@ -472,6 +555,26 @@ def handle_tool(tool_name, params):
                       {where_date}
                       {where_status}
                 """
+            elif agrupar_por_filial:
+                sql = f"""
+                    SELECT
+                        v.CODFILIAL,
+                        COUNT(CASE WHEN (v.STATUSPEDIDO IS NULL OR v.STATUSPEDIDO IN ('D', 'P')) THEN 1 ELSE NULL END) AS TOTAL_VENDAS,
+                        COALESCE(SUM(CASE WHEN (v.STATUSPEDIDO IS NULL OR v.STATUSPEDIDO IN ('D', 'P')) THEN v.VALORLIQUIDO ELSE 0 END), 0) AS FATURAMENTO_TOTAL,
+                        COALESCE(AVG(CASE WHEN (v.STATUSPEDIDO IS NULL OR v.STATUSPEDIDO IN ('D', 'P')) THEN v.VALORLIQUIDO ELSE NULL END), 0) AS TICKET_MEDIO,
+                        COUNT(CASE WHEN v.STATUSPEDIDO = 'A' THEN 1 ELSE NULL END) AS TOTAL_FATURADOS,
+                        COALESCE(SUM(CASE WHEN v.STATUSPEDIDO = 'A' THEN v.VALORLIQUIDO ELSE 0 END), 0) AS VALOR_FATURADOS,
+                        COUNT(CASE WHEN v.STATUSPEDIDO = 'P' THEN 1 ELSE NULL END) AS TOTAL_PARCIAIS,
+                        COUNT(v.IDMOV) AS TOTAL_EMITIDOS,
+                        COALESCE(SUM(v.VALORLIQUIDO), 0) AS VALOR_EMITIDO
+                    FROM TMOV v
+                    WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
+                      AND v.DATACANCELAMENTOMOV IS NULL
+                      {where_tmv}
+                      {where_date}
+                    GROUP BY v.CODFILIAL
+                    ORDER BY FATURAMENTO_TOTAL DESC
+                """
             else:
                 # Por padrão para orçamentos: TOTAL_VENDAS e FATURAMENTO_TOTAL refletem o pipeline em aberto (D e P)
                 sql = f"""
@@ -490,6 +593,24 @@ def handle_tool(tool_name, params):
                       {where_tmv}
                       {where_date}
                 """
+        elif agrupar_por_filial:
+            sql = f"""
+                SELECT
+                    v.CODFILIAL,
+                    COUNT(v.IDMOV) AS TOTAL_VENDAS,
+                    COALESCE(SUM(v.VALORBRUTO), 0) AS FATURAMENTO_BRUTO,
+                    COALESCE(SUM(COALESCE(v.VALORDESC, 0) + COALESCE(v.VALORDESCSERV, 0)), 0) AS TOTAL_DESCONTOS,
+                    COALESCE(SUM(v.VALORLIQUIDO), 0) AS FATURAMENTO_TOTAL,
+                    COALESCE(SUM(v.VALORLIQUIDO), 0) AS FATURAMENTO_LIQUIDO,
+                    COALESCE(AVG(v.VALORLIQUIDO), 0) AS TICKET_MEDIO
+                FROM TMOV v
+                WHERE (v.STATUS IS NULL OR v.STATUS <> 'C')
+                  AND v.DATACANCELAMENTOMOV IS NULL
+                  {where_tmv}
+                  {where_date}
+                GROUP BY v.CODFILIAL
+                ORDER BY FATURAMENTO_TOTAL DESC
+            """
         else:
             sql = f"""
                 SELECT 
@@ -513,6 +634,7 @@ def handle_tool(tool_name, params):
         data_inicio, data_fim = resolve_period_dates(params)
         codigos_tmv = resolve_codigos_tmv(params)
         vendedor_id = params.get("vendedorId")
+        cod_filiais = resolve_cod_filiais(params)
         tipo_operacao = str(params.get("tipoOperacao", "venda")).lower().strip()
         ordenar_por = str(params.get("ordenarPor", "valor")).lower().strip()
         limite = params.get("limite")
@@ -523,6 +645,11 @@ def handle_tool(tool_name, params):
         if vendedor_id:
             where_tmv += " AND v.CODVEN1 = ?"
             sql_params.append(str(vendedor_id))
+
+        filial_clause, filial_params = build_filial_clause("v", cod_filiais)
+        if filial_clause:
+            where_tmv += f" {filial_clause}"
+            sql_params.extend(filial_params)
 
         where_date = ""
         if data_inicio and data_fim:
@@ -578,6 +705,7 @@ def handle_tool(tool_name, params):
         data_inicio, data_fim = resolve_period_dates(params)
         codigos_tmv = resolve_codigos_tmv(params)
         vendedor_id = params.get("vendedorId")
+        cod_filiais = resolve_cod_filiais(params)
         
         where_tmv = f"AND v.CODTMV IN ({', '.join(['?'] * len(codigos_tmv))})"
         sql_params = list(codigos_tmv)
@@ -585,6 +713,11 @@ def handle_tool(tool_name, params):
         if vendedor_id:
             where_tmv += " AND v.CODVEN1 = ?"
             sql_params.append(str(vendedor_id))
+
+        filial_clause, filial_params = build_filial_clause("v", cod_filiais)
+        if filial_clause:
+            where_tmv += f" {filial_clause}"
+            sql_params.extend(filial_params)
         
         where_date = ""
         if data_inicio and data_fim:
@@ -636,6 +769,7 @@ def handle_tool(tool_name, params):
         data_fim = params.get("dataFim")
         codigos_tmv = resolve_codigos_tmv(params)
         vendedor_id = params.get("vendedorId")
+        cod_filiais = resolve_cod_filiais(params)
 
         where_tmv = f"AND v.CODTMV IN ({', '.join(['?'] * len(codigos_tmv))})"
         sql_params = list(codigos_tmv)
@@ -643,6 +777,11 @@ def handle_tool(tool_name, params):
         if vendedor_id:
             where_tmv += " AND v.CODVEN1 = ?"
             sql_params.append(str(vendedor_id))
+
+        filial_clause, filial_params = build_filial_clause("v", cod_filiais)
+        if filial_clause:
+            where_tmv += f" {filial_clause}"
+            sql_params.extend(filial_params)
 
         where_date = ""
         if data_inicio and data_fim:
@@ -678,6 +817,7 @@ def handle_tool(tool_name, params):
         tipo_operacao = str(params.get("tipoOperacao", "venda")).lower().strip()
         is_orcamento = tipo_operacao in ("orcamento", "orcamentos", "cotacao")
         vendedor_id = params.get("vendedorId")
+        cod_filiais = resolve_cod_filiais(params)
         status_pedido = params.get("statusPedido")
         ordenar_por = str(params.get("ordenarPor", "data") or "data").lower().strip()
         busca = str(params.get("busca", "")).strip()
@@ -688,6 +828,11 @@ def handle_tool(tool_name, params):
         if vendedor_id:
             where_tmv += " AND v.CODVEN1 = ?"
             sql_params.append(str(vendedor_id))
+
+        filial_clause, filial_params = build_filial_clause("v", cod_filiais)
+        if filial_clause:
+            where_tmv += f" {filial_clause}"
+            sql_params.extend(filial_params)
 
         where_date = ""
         if data_inicio and data_fim:
@@ -762,7 +907,8 @@ def handle_tool(tool_name, params):
                 v.STATUS,
                 COALESCE(NULLIF(TRIM(c.NOMEFANTASIA), ''), c.NOME, 'Cliente sem nome') AS NOME_CLIENTE,
                 c.CODCFO,
-                v.CODVEN1 AS VENDEDOR
+                v.CODVEN1 AS VENDEDOR,
+                v.CODFILIAL
             FROM TMOV v
             LEFT JOIN TTIPOMOV tm ON tm.CODTIPOMOV = v.CODTMV AND tm.CODEMPRESA = v.CODEMPRESA
             LEFT JOIN FCFO c ON c.CODCFO = v.CODCFO AND c.CODEMPRESA = v.CODEMPRESA
@@ -787,9 +933,19 @@ def handle_tool(tool_name, params):
         tipos_doc = params.get("tiposDocumento")
         status = params.get("status")
         consolidado = params.get("consolidado", False)
+        cod_filiais = resolve_cod_filiais(params)
 
         conditions = []
         sql_params = []
+
+        if cod_filiais:
+            if len(cod_filiais) == 1:
+                conditions.append("f.CODFILIAL = ?")
+                sql_params.append(int(cod_filiais[0]))
+            else:
+                placeholders = ", ".join(["?"] * len(cod_filiais))
+                conditions.append(f"f.CODFILIAL IN ({placeholders})")
+                sql_params.extend([int(x) for x in cod_filiais])
 
         # Regra de negócio: STATUSLAN = 'A' para pendentes; quando todos, excluir sempre 'C' (Cancelado) e 'F' (Faturado/Substituído)
         if status:
@@ -840,19 +996,38 @@ def handle_tool(tool_name, params):
         where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
 
         if consolidado:
-            sql = f"""
-                SELECT
-                    f.PAGREC AS TIPO,
-                    COUNT(f.IDLAN) AS TOTAL_TITULOS,
-                    COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS VALORABERTO,
-                    COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS TOTAL_ABERTO,
-                    COALESCE(SUM(f.VALORORIGINAL), 0) AS VALORORIGINAL,
-                    COALESCE(SUM(f.VALORORIGINAL), 0) AS TOTAL_ORIGINAL
-                FROM FLAN f
-                LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
-                {where_clause}
-                GROUP BY f.PAGREC
-            """
+            agrupar_por_filial = bool(params.get("agruparPorFilial", False))
+            if isinstance(params.get("agruparPorFilial"), str):
+                agrupar_por_filial = params.get("agruparPorFilial").lower().strip() in ("true", "1", "s", "sim")
+            if agrupar_por_filial:
+                sql = f"""
+                    SELECT
+                        f.CODFILIAL,
+                        f.PAGREC AS TIPO,
+                        COUNT(f.IDLAN) AS TOTAL_TITULOS,
+                        COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS VALORABERTO,
+                        COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS TOTAL_ABERTO,
+                        COALESCE(SUM(f.VALORORIGINAL), 0) AS VALORORIGINAL,
+                        COALESCE(SUM(f.VALORORIGINAL), 0) AS TOTAL_ORIGINAL
+                    FROM FLAN f
+                    LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
+                    {where_clause}
+                    GROUP BY f.CODFILIAL, f.PAGREC
+                """
+            else:
+                sql = f"""
+                    SELECT
+                        f.PAGREC AS TIPO,
+                        COUNT(f.IDLAN) AS TOTAL_TITULOS,
+                        COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS VALORABERTO,
+                        COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS TOTAL_ABERTO,
+                        COALESCE(SUM(f.VALORORIGINAL), 0) AS VALORORIGINAL,
+                        COALESCE(SUM(f.VALORORIGINAL), 0) AS TOTAL_ORIGINAL
+                    FROM FLAN f
+                    LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
+                    {where_clause}
+                    GROUP BY f.PAGREC
+                """
             return execute_query(sql, sql_params if sql_params else None)
         else:
             limite = int(params.get("limite", 500))
@@ -870,7 +1045,8 @@ def handle_tool(tool_name, params):
                     f.VALORORIGINAL AS TOTAL_ORIGINAL,
                     COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL) AS VALORABERTO,
                     COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL) AS TOTAL_ABERTO,
-                    f.STATUSLAN
+                    f.STATUSLAN,
+                    f.CODFILIAL
                 FROM FLAN f
                 LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA
                 LEFT JOIN FCFO c ON c.CODCFO = f.CODCFO AND c.CODEMPRESA = f.CODEMPRESA
@@ -906,8 +1082,18 @@ def handle_tool(tool_name, params):
             where_extra = ""
             sql_params = None
             if busca:
-                where_extra = " AND (UPPER(v.NOME) CONTAINING UPPER(?) OR TRIM(v.CODVEN) = ?)"
-                sql_params = [busca, busca]
+                busca_sem_acento = "".join(
+                    ch for ch in unicodedata.normalize("NFKD", busca) if not unicodedata.combining(ch)
+                )
+                or_parts = ["UPPER(v.NOME) CONTAINING UPPER(?)"]
+                sql_params = [busca]
+                if busca_sem_acento and busca_sem_acento.upper() != busca.upper():
+                    or_parts.append("UPPER(v.NOME) CONTAINING UPPER(?)")
+                    sql_params.append(busca_sem_acento)
+                if len(busca) <= 15:
+                    or_parts.append("TRIM(v.CODVEN) = ?")
+                    sql_params.append(busca)
+                where_extra = f" AND ({' OR '.join(or_parts)})"
             sql = f"""
                 SELECT 
                     TRIM(v.CODVEN) AS CODVEN, 
@@ -925,15 +1111,18 @@ def handle_tool(tool_name, params):
         if busca:
             return {"success": True, "data": [], "executionTimeMs": 0}
         # Fallback para distintos vendedores registrados em TMOV
-        sql = """
+        cod_filiais = resolve_cod_filiais(params)
+        filial_clause, filial_params = build_filial_clause("v", cod_filiais)
+        sql = f"""
             SELECT DISTINCT 
                 TRIM(v.CODVEN1) AS CODVEN, 
                 'Vendedor ' || TRIM(v.CODVEN1) AS NOME 
             FROM TMOV v 
             WHERE v.CODVEN1 IS NOT NULL AND v.CODVEN1 <> ''
+              {filial_clause}
             ORDER BY 1 ASC
         """
-        return execute_query(sql)
+        return execute_query(sql, filial_params if filial_params else None)
 
     elif tool_name == "consultar_formas_pagamento_erp":
         sql = """
@@ -1008,6 +1197,16 @@ def handle_tool(tool_name, params):
             conditions.append("TRIM(E.CODCAIXA) = ?")
             sql_params.append(str(cod_caixa_filtro).strip())
 
+        cod_filiais = resolve_cod_filiais(params)
+        if cod_filiais:
+            if len(cod_filiais) == 1:
+                conditions.append("E.CODFILIAL = ?")
+                sql_params.append(int(cod_filiais[0]))
+            else:
+                placeholders = ", ".join(["?"] * len(cod_filiais))
+                conditions.append(f"E.CODFILIAL IN ({placeholders})")
+                sql_params.extend([int(x) for x in cod_filiais])
+
         if data_inicio and data_fim:
             conditions.append("E.DATA BETWEEN ? AND ?")
             sql_params.extend([data_inicio, data_fim])
@@ -1032,24 +1231,48 @@ def handle_tool(tool_name, params):
         where_clause = "WHERE " + " AND ".join(conditions)
 
         if consolidado:
-            sql = f"""
-                SELECT
-                    TRIM(E.CODCAIXA) AS CODCAIXA,
-                    COALESCE(TRIM(C.DESCRICAO), 'CAIXA') AS NOME_CAIXA,
-                    TRIM(E.TIPO) AS TIPO,
-                    TRIM(E.CODFORMA) AS CODFORMA,
-                    COALESCE(TRIM(F.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
-                    COUNT(E.IDEXTRATO) AS QTD_RECEBIMENTOS,
-                    COUNT(E.IDEXTRATO) AS QTD_LANCAMENTOS,
-                    COALESCE(SUM(E.VALOR), 0) AS TOTAL_RECEBIDO,
-                    COALESCE(SUM(E.VALOR), 0) AS TOTAL_VALOR
-                FROM FEXTRATO E
-                LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
-                LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
-                {where_clause}
-                GROUP BY E.CODCAIXA, C.DESCRICAO, E.TIPO, E.CODFORMA, F.DESCRICAO
-                ORDER BY ABS(COALESCE(SUM(E.VALOR), 0)) DESC
-            """
+            agrupar_por_filial = bool(params.get("agruparPorFilial", False))
+            if isinstance(params.get("agruparPorFilial"), str):
+                agrupar_por_filial = params.get("agruparPorFilial").lower().strip() in ("true", "1", "s", "sim")
+            if agrupar_por_filial:
+                sql = f"""
+                    SELECT
+                        E.CODFILIAL,
+                        TRIM(E.CODCAIXA) AS CODCAIXA,
+                        COALESCE(TRIM(C.DESCRICAO), 'CAIXA') AS NOME_CAIXA,
+                        TRIM(E.TIPO) AS TIPO,
+                        TRIM(E.CODFORMA) AS CODFORMA,
+                        COALESCE(TRIM(F.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
+                        COUNT(E.IDEXTRATO) AS QTD_RECEBIMENTOS,
+                        COUNT(E.IDEXTRATO) AS QTD_LANCAMENTOS,
+                        COALESCE(SUM(E.VALOR), 0) AS TOTAL_RECEBIDO,
+                        COALESCE(SUM(E.VALOR), 0) AS TOTAL_VALOR
+                    FROM FEXTRATO E
+                    LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
+                    LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
+                    {where_clause}
+                    GROUP BY E.CODFILIAL, E.CODCAIXA, C.DESCRICAO, E.TIPO, E.CODFORMA, F.DESCRICAO
+                    ORDER BY ABS(COALESCE(SUM(E.VALOR), 0)) DESC
+                """
+            else:
+                sql = f"""
+                    SELECT
+                        TRIM(E.CODCAIXA) AS CODCAIXA,
+                        COALESCE(TRIM(C.DESCRICAO), 'CAIXA') AS NOME_CAIXA,
+                        TRIM(E.TIPO) AS TIPO,
+                        TRIM(E.CODFORMA) AS CODFORMA,
+                        COALESCE(TRIM(F.DESCRICAO), 'NÃO IDENTIFICADO') AS NOME_FORMA,
+                        COUNT(E.IDEXTRATO) AS QTD_RECEBIMENTOS,
+                        COUNT(E.IDEXTRATO) AS QTD_LANCAMENTOS,
+                        COALESCE(SUM(E.VALOR), 0) AS TOTAL_RECEBIDO,
+                        COALESCE(SUM(E.VALOR), 0) AS TOTAL_VALOR
+                    FROM FEXTRATO E
+                    LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
+                    LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
+                    {where_clause}
+                    GROUP BY E.CODCAIXA, C.DESCRICAO, E.TIPO, E.CODFORMA, F.DESCRICAO
+                    ORDER BY ABS(COALESCE(SUM(E.VALOR), 0)) DESC
+                """
             return execute_query(sql, sql_params if sql_params else None)
         else:
             limite = int(params.get("limite", 300))
@@ -1069,7 +1292,8 @@ def handle_tool(tool_name, params):
                     E.DATADIGITACAO,
                     E.VALOR,
                     E.TIPO,
-                    E.COMPENSADO
+                    E.COMPENSADO,
+                    E.CODFILIAL
                 FROM FEXTRATO E
                 LEFT JOIN FCAIXA C ON (C.CODEMPRESA = E.CODEMPRESA AND C.CODCAIXA = E.CODCAIXA)
                 LEFT JOIN FFORMAPAG F ON (E.CODEMPRESA = F.CODEMPRESA AND E.CODFORMA = F.CODFORMA)
@@ -1082,6 +1306,10 @@ def handle_tool(tool_name, params):
         termo = str(params.get("busca", "")).strip()
         filtro_estoque = str(params.get("filtroEstoque", "todos")).strip().lower()
         tabela_saldo = str(params.get("tabelaSaldo", "saldo1")).strip().lower()
+        cod_filiais = resolve_cod_filiais(params)
+        incluir_saldos_filiais = bool(params.get("incluirSaldosFiliais", False))
+        if isinstance(params.get("incluirSaldosFiliais"), str):
+            incluir_saldos_filiais = params.get("incluirSaldosFiliais").lower().strip() in ("true", "1", "s", "sim")
         limite = int(params.get("limite", 40))
         if limite > 100:
             limite = 100
@@ -1103,7 +1331,19 @@ def handle_tool(tool_name, params):
         ]
         sql_params = []
 
-        saldo_subquery = "(SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD)" if tabela_saldo == "saldo2" else "(SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD)"
+        # cod_filiais é estritamente uma lista de inteiros positivos validados por resolve_cod_filiais
+        if len(cod_filiais) == 1:
+            filial_saldo_filter = f" AND s.CODFILIAL = {int(cod_filiais[0])}"
+        elif len(cod_filiais) > 1:
+            filial_saldo_filter = f" AND s.CODFILIAL IN ({', '.join(str(int(x)) for x in cod_filiais)})"
+        else:
+            filial_saldo_filter = ""
+
+        saldo_subquery = (
+            f"(SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_filter})"
+            if tabela_saldo == "saldo2"
+            else f"(SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_filter})"
+        )
 
         if filtro_estoque == "com_estoque":
             conditions.append(f"COALESCE({saldo_subquery}, 0) > 0")
@@ -1134,14 +1374,43 @@ def handle_tool(tool_name, params):
                 COALESCE(p.UNIDADE, 'UN') AS UNIDADE,
                 COALESCE(p.PRECO1, 0) AS PRECO1,
                 COALESCE(p.PRECO2, 0) AS PRECO2,
-                COALESCE((SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0) AS SALDO_FISICO,
-                COALESCE((SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0) AS SALDO_FISCAL,
+                COALESCE((SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_filter}), 0) AS SALDO_FISICO,
+                COALESCE((SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_filter}), 0) AS SALDO_FISCAL,
                 p.CODBARRAS AS CODIGO_BARRAS
             FROM TPRODUTO p
             {where_clause}
             ORDER BY 2 ASC
         """
-        return execute_query(sql, sql_params if sql_params else None)
+        res = execute_query(sql, sql_params if sql_params else None)
+        if incluir_saldos_filiais and res.get("success") and isinstance(res.get("data"), list) and len(res["data"]) > 0:
+            cods = [str(r.get("CODIGO") or "").strip() for r in res["data"] if str(r.get("CODIGO") or "").strip()]
+            if cods:
+                placeholders = ", ".join(["?"] * len(cods))
+                saldos_sql = f"""
+                    SELECT
+                        TRIM(s.CODPRD) AS CODIGO,
+                        s.CODFILIAL,
+                        COALESCE(SUM(s.SALDOFISICO1), 0) AS SALDO_FISICO,
+                        COALESCE(SUM(s.SALDOFISICO2), 0) AS SALDO_FISCAL
+                    FROM TPRODSALDO s
+                    WHERE TRIM(s.CODPRD) IN ({placeholders}){filial_saldo_filter}
+                    GROUP BY 1, 2
+                    ORDER BY 1, 2
+                """
+                saldos_res = execute_query(saldos_sql, cods)
+                if saldos_res.get("success") and isinstance(saldos_res.get("data"), list):
+                    grouped = {}
+                    for sr in saldos_res["data"]:
+                        code = str(sr.get("CODIGO") or "").strip()
+                        grouped.setdefault(code, []).append({
+                            "CODFILIAL": int(sr.get("CODFILIAL") or 0),
+                            "SALDO_FISICO": float(sr.get("SALDO_FISICO") or 0),
+                            "SALDO_FISCAL": float(sr.get("SALDO_FISCAL") or 0),
+                        })
+                    for row in res["data"]:
+                        code = str(row.get("CODIGO") or "").strip()
+                        row["SALDOS_FILIAIS"] = grouped.get(code, [])
+        return res
 
     elif tool_name == "consultar_clientes_erp":
         busca = str(params.get("busca", "")).strip()
@@ -1159,34 +1428,46 @@ def handle_tool(tool_name, params):
             digits = re.sub(r'\D', '', clean_busca)
 
             or_clauses = [
-                "c.CODCFO STARTING WITH ?",
                 "c.NOME CONTAINING ?",
                 "c.NOMEFANTASIA CONTAINING ?",
                 "c.CIDADE CONTAINING ?"
             ]
-            sql_params.extend([clean_busca, clean_busca, clean_busca, clean_busca])
+            sql_params.extend([clean_busca, clean_busca, clean_busca])
+            if len(clean_busca) <= 15:
+                or_clauses.insert(0, "c.CODCFO STARTING WITH ?")
+                sql_params.insert(0, clean_busca)
 
             if len(digits) >= 3:
                 or_clauses.append("REPLACE(REPLACE(REPLACE(c.CGCCFO, '.', ''), '-', ''), '/', '') STARTING WITH ?")
                 sql_params.append(digits)
-                or_clauses.append("c.CGCCFO STARTING WITH ?")
-                sql_params.append(clean_busca)
-            elif len(clean_busca) >= 3:
+                if len(clean_busca) <= 20:
+                    or_clauses.append("c.CGCCFO STARTING WITH ?")
+                    sql_params.append(clean_busca)
+            elif len(clean_busca) >= 3 and len(clean_busca) <= 20:
                 or_clauses.append("c.CGCCFO CONTAINING ?")
                 sql_params.append(clean_busca)
 
             conditions.append(f"({' OR '.join(or_clauses)})")
 
             escaped_busca = clean_busca.replace("'", "''")
-            order_by = f"""
-                CASE 
-                    WHEN c.CODCFO = '{escaped_busca}' THEN 1
-                    WHEN c.CODCFO STARTING WITH '{escaped_busca}' THEN 2
-                    WHEN UPPER(c.NOMEFANTASIA) STARTING WITH UPPER('{escaped_busca}') THEN 3
-                    WHEN UPPER(c.NOME) STARTING WITH UPPER('{escaped_busca}') THEN 4
-                    ELSE 5
-                END, c.NOME ASC
-            """
+            if len(clean_busca) <= 15:
+                order_by = f"""
+                    CASE 
+                        WHEN c.CODCFO = '{escaped_busca}' THEN 1
+                        WHEN c.CODCFO STARTING WITH '{escaped_busca}' THEN 2
+                        WHEN UPPER(c.NOMEFANTASIA) STARTING WITH UPPER('{escaped_busca}') THEN 3
+                        WHEN UPPER(c.NOME) STARTING WITH UPPER('{escaped_busca}') THEN 4
+                        ELSE 5
+                    END, c.NOME ASC
+                """
+            else:
+                order_by = f"""
+                    CASE 
+                        WHEN UPPER(c.NOMEFANTASIA) STARTING WITH UPPER('{escaped_busca}') THEN 1
+                        WHEN UPPER(c.NOME) STARTING WITH UPPER('{escaped_busca}') THEN 2
+                        ELSE 3
+                    END, c.NOME ASC
+                """
         else:
             order_by = "c.DATAHORAATUALIZACAO DESC NULLS LAST, c.NOME ASC"
 
@@ -1470,6 +1751,9 @@ def handle_tool(tool_name, params):
             limite = 8
         codigos_tmv = resolve_codigos_tmv(params)
         vendedor_id = params.get("vendedorId")
+        cod_filiais = resolve_cod_filiais(params)
+        filial_clause_f, filial_params_f = build_filial_clause("f", cod_filiais)
+        filial_clause_v, filial_params_v = build_filial_clause("v", cod_filiais)
 
         if not codcfo and not busca:
             return {
@@ -1499,17 +1783,34 @@ def handle_tool(tool_name, params):
         else:
             digits = re.sub(r'\D', '', busca)
             or_clauses = [
-                "c.CODCFO STARTING WITH ?",
                 "c.NOME CONTAINING ?",
                 "c.NOMEFANTASIA CONTAINING ?"
             ]
-            cli_params = [busca, busca, busca]
+            cli_params = [busca, busca]
+            if len(busca) <= 15:
+                or_clauses.insert(0, "c.CODCFO STARTING WITH ?")
+                cli_params.insert(0, busca)
             if len(digits) >= 3:
                 or_clauses.append("REPLACE(REPLACE(REPLACE(c.CGCCFO, '.', ''), '-', ''), '/', '') STARTING WITH ?")
                 cli_params.append(digits)
-                or_clauses.append("c.CGCCFO STARTING WITH ?")
-                cli_params.append(busca)
+                if len(busca) <= 20:
+                    or_clauses.append("c.CGCCFO STARTING WITH ?")
+                    cli_params.append(busca)
             escaped_busca = busca.replace("'", "''")
+            order_case_sql = (
+                f"""CASE
+                        WHEN c.CODCFO = '{escaped_busca}' THEN 1
+                        WHEN UPPER(c.NOMEFANTASIA) STARTING WITH UPPER('{escaped_busca}') THEN 2
+                        WHEN UPPER(c.NOME) STARTING WITH UPPER('{escaped_busca}') THEN 3
+                        ELSE 4
+                    END"""
+                if len(busca) <= 15
+                else f"""CASE
+                        WHEN UPPER(c.NOMEFANTASIA) STARTING WITH UPPER('{escaped_busca}') THEN 1
+                        WHEN UPPER(c.NOME) STARTING WITH UPPER('{escaped_busca}') THEN 2
+                        ELSE 3
+                    END"""
+            )
             cli_sql = f"""
                 SELECT FIRST 8
                     c.CODCFO,
@@ -1524,12 +1825,7 @@ def handle_tool(tool_name, params):
                 WHERE (c.TIPO IN ('C', 'A') OR c.CODCFO STARTING WITH 'C')
                   AND ({' OR '.join(or_clauses)})
                 ORDER BY
-                    CASE
-                        WHEN c.CODCFO = '{escaped_busca}' THEN 1
-                        WHEN UPPER(c.NOMEFANTASIA) STARTING WITH UPPER('{escaped_busca}') THEN 2
-                        WHEN UPPER(c.NOME) STARTING WITH UPPER('{escaped_busca}') THEN 3
-                        ELSE 4
-                    END, c.NOME ASC
+                    {order_case_sql}, c.NOME ASC
             """
             cli_res = execute_query(cli_sql, cli_params)
 
@@ -1577,9 +1873,10 @@ def handle_tool(tool_name, params):
                       AND (f.NUMEROCHEQUE IS NULL OR TRIM(f.NUMEROCHEQUE) = '')
                       AND COALESCE(TRIM(td.CLASSIFICACAO), '') NOT IN ('P', 'V', 'A', 'D')
                       AND (f.CODTDO IS NULL OR UPPER(TRIM(f.CODTDO)) NOT IN ('PRE', 'PRV'))
+                      {filial_clause_f}
                     GROUP BY 1
                     """,
-                    candidate_codes
+                    candidate_codes + filial_params_f
                 )
                 if batch_fin_res.get("success"):
                     for frow in batch_fin_res.get("data") or []:
@@ -1613,6 +1910,9 @@ def handle_tool(tool_name, params):
         if vendedor_id:
             where_tmv += " AND v.CODVEN1 = ?"
             venda_params.append(str(vendedor_id))
+        if filial_clause_v:
+            where_tmv += f" {filial_clause_v}"
+            venda_params.extend(filial_params_v)
 
         resumo_res = execute_query(
             f"""
@@ -1638,7 +1938,8 @@ def handle_tool(tool_name, params):
                 v.NUMEROMOV,
                 v.DATAEMISSAO,
                 v.VALORLIQUIDO,
-                v.CODVEN1 AS VENDEDOR
+                v.CODVEN1 AS VENDEDOR,
+                v.CODFILIAL
             FROM TMOV v
             WHERE v.CODCFO = ?
               AND (v.STATUS IS NULL OR v.STATUS <> 'C')
@@ -1651,7 +1952,7 @@ def handle_tool(tool_name, params):
 
         # 3. Títulos em aberto e vencidos em FLAN (filtros oficiais TGA via FTIPODOC.CLASSIFICACAO)
         fin_res = execute_query(
-            """
+            f"""
             SELECT
                 COUNT(f.IDLAN) AS TITULOS_ABERTOS,
                 COALESCE(SUM(COALESCE(f.VALORORIGINAL - COALESCE(f.VALORBAIXADO, 0), f.VALORORIGINAL)), 0) AS VALOR_EM_ABERTO,
@@ -1667,8 +1968,9 @@ def handle_tool(tool_name, params):
               AND (f.NUMEROCHEQUE IS NULL OR TRIM(f.NUMEROCHEQUE) = '')
               AND COALESCE(TRIM(td.CLASSIFICACAO), '') NOT IN ('P', 'V', 'A', 'D')
               AND (f.CODTDO IS NULL OR UPPER(TRIM(f.CODTDO)) NOT IN ('PRE', 'PRV'))
+              {filial_clause_f}
             """,
-            [target_codcfo]
+            [target_codcfo] + filial_params_f
         )
 
         resumo = (resumo_res.get("data") or [{}])[0] if resumo_res.get("success") else {}
@@ -1718,8 +2020,16 @@ def handle_tool(tool_name, params):
         elif limite < 1:
             limite = 15
 
+        cod_filiais = resolve_cod_filiais(params)
+        filial_saldo_cond = ""
+        if cod_filiais:
+            if len(cod_filiais) == 1:
+                filial_saldo_cond = f" AND s.CODFILIAL = {int(cod_filiais[0])}"
+            else:
+                filial_saldo_cond = f" AND s.CODFILIAL IN ({', '.join(str(int(c)) for c in cod_filiais)})"
+
         col_saldo = "SALDOFISICO2" if tabela_saldo == "saldo2" else "SALDOFISICO1"
-        saldo_expr = f"COALESCE((SELECT SUM(s.{col_saldo}) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0)"
+        saldo_expr = f"COALESCE((SELECT SUM(s.{col_saldo}) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_cond}), 0)"
 
         conditions = [
             "(p.INATIVO IS NULL OR p.INATIVO <> 'T')",
@@ -1776,8 +2086,8 @@ def handle_tool(tool_name, params):
                 COALESCE(p.UNIDADE, 'UN') AS UNIDADE,
                 COALESCE(p.PRECO1, 0) AS PRECO1,
                 COALESCE(p.PRECO2, 0) AS PRECO2,
-                COALESCE((SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0) AS SALDO_FISICO,
-                COALESCE((SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD), 0) AS SALDO_FISCAL,
+                COALESCE((SELECT SUM(s.SALDOFISICO1) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_cond}), 0) AS SALDO_FISICO,
+                COALESCE((SELECT SUM(s.SALDOFISICO2) FROM TPRODSALDO s WHERE s.CODPRD = p.CODPRD{filial_saldo_cond}), 0) AS SALDO_FISCAL,
                 p.CODBARRAS AS CODIGO_BARRAS,
                 CASE WHEN {saldo_expr} > 0 THEN {saldo_expr} * COALESCE(p.{col_preco}, 0) ELSE 0 END AS VALOR_ESTOQUE
             FROM TPRODUTO p

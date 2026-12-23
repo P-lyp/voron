@@ -1,6 +1,7 @@
 import React, { useState, useMemo, Suspense, lazy } from 'react';
 import { ViewTransition, startTransition } from '../utils/view-transitions.js';
 import {
+  BranchOptionDTO,
   DashboardOverviewDTO,
   DashboardPeriod,
   DashboardDetailType,
@@ -24,6 +25,8 @@ import { CardOrcamentos } from '../components/dashboard/CardOrcamentos.js';
 import { CardFinanceiro } from '../components/dashboard/CardFinanceiro.js';
 import { CardProdutos } from '../components/dashboard/CardProdutos.js';
 import { DashboardSkeleton } from '../components/dashboard/DashboardSkeleton.js';
+import { BranchSelectorTrigger } from '../components/BranchSelectorTrigger.js';
+import { buildBranchColorMap } from '../utils/branchColors.js';
 
 // Lazy-load heavy sheets sob demanda (Vercel Best Practice: bundle-dynamic-imports)
 const PeriodFilterSheet = lazy(() =>
@@ -51,6 +54,13 @@ interface DashboardScreenProps {
   onPeriodChange: (p: DashboardPeriod, customStart?: string, customEnd?: string) => void;
   userRole?: UserRole;
   companyId?: string;
+  selectedFilial?: number | null;
+  activeBranchLabel?: string | null;
+  availableFiliais?: BranchOptionDTO[];
+  canViewAllFiliais?: boolean;
+  isMultiBranch?: boolean;
+  canSwitchBranch?: boolean;
+  onOpenBranchSelector?: () => void;
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
@@ -64,6 +74,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   onPeriodChange,
   userRole = 'diretor',
   companyId,
+  selectedFilial = null,
+  activeBranchLabel,
+  availableFiliais,
+  canViewAllFiliais = false,
+  isMultiBranch = false,
+  canSwitchBranch = false,
+  onOpenBranchSelector,
 }) => {
   const [isPeriodSheetOpen, setIsPeriodSheetOpen] = useState(false);
   const [detailSheetType, setDetailSheetType] = useState<DashboardDetailType | null>(null);
@@ -84,6 +101,16 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       return card.roles?.[roleKey] ?? true;
     });
   }, [sortedCards, userRole]);
+
+  const effectiveFiliais =
+    availableFiliais && availableFiliais.length > 0
+      ? availableFiliais
+      : data?.availableFiliais || [];
+  const effectiveCanViewAll = canViewAllFiliais || Boolean(data?.canViewAllFiliais);
+  const branchColorMap = useMemo(
+    () => buildBranchColorMap(effectiveFiliais),
+    [effectiveFiliais]
+  );
 
   if (isLoading || !data) {
     return (
@@ -132,12 +159,22 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </ViewTransition>
       )}
 
-      {/* 1. Barra de Período Limpa & Minimalista (Apple HIG / M3) */}
+      {/* 1. Seletor de Filial (título contextual) + Barra de Período (Apple HIG / M3) */}
       {(() => {
         const isSecondary = !['dia', 'ontem', 'este_mes', 'mes'].includes(period);
 
         return (
-          <section className="flex items-center justify-between gap-1.5 pt-0.5 pb-0.5">
+          <div className="space-y-2">
+            {canSwitchBranch && onOpenBranchSelector && (
+              <BranchSelectorTrigger
+                activeBranchLabel={activeBranchLabel || 'Todas as filiais'}
+                selectedFilial={selectedFilial}
+                branchCount={effectiveFiliais.length}
+                branchColorMap={branchColorMap}
+                onClick={onOpenBranchSelector}
+              />
+            )}
+            <section className="flex items-center justify-between gap-1.5 pt-0.5 pb-0.5">
             <div className="flex items-center gap-1.5 min-w-0">
               {/* Segmented Control dos 3 Períodos Principais com altura ergonômica mínima de 44px (Apple HIG & M3) */}
               <div className="inline-flex items-center p-1 rounded-full bg-stone-200/50 border border-emerald-950/5 shadow-2xs">
@@ -261,7 +298,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 </div>
               ) : null}
             </div>
-          </section>
+            </section>
+          </div>
         );
       })()}
 
@@ -284,6 +322,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   isPeriodLoading={isPeriodLoading}
                   dailyGoal={dailyGoal}
                   dailyGoalEnabled={dailyGoalEnabled}
+                  branchBreakdown={selectedFilial === null ? data?.branchBreakdown : undefined}
+                  branchColorMap={branchColorMap}
                   onClick={() => setDetailSheetType('faturamento')}
                 />
               );
@@ -300,6 +340,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   periodLabel={periodLabel}
                   isPrivacyMode={isPrivacyMode}
                   isPeriodLoading={isPeriodLoading}
+                  quotesBranchBreakdown={selectedFilial === null ? data?.quotesBranchBreakdown : undefined}
+                  branchColorMap={branchColorMap}
                   onClick={() => setDetailSheetType('orcamentos')}
                 />
               );
@@ -313,6 +355,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   isPrivacyMode={isPrivacyMode}
                   isPeriodLoading={isPeriodLoading}
                   paymentBreakdown={data?.paymentBreakdown}
+                  financeBranchBreakdown={selectedFilial === null ? data?.financeBranchBreakdown : undefined}
+                  branchColorMap={branchColorMap}
                   onOpenReceber={() => {
                     setDetailSheetType('receber');
                   }}
@@ -389,6 +433,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             periodLabel={periodLabel}
             isPrivacyMode={isPrivacyMode}
             companyId={companyId}
+            codFilial={selectedFilial}
+            activeBranchLabel={isMultiBranch ? activeBranchLabel : null}
+            availableFiliais={isMultiBranch ? effectiveFiliais : []}
+            canViewAllFiliais={effectiveCanViewAll}
+            branchColorMap={branchColorMap}
           />
         </Suspense>
       )}
@@ -411,6 +460,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             periodLabel={periodLabel}
             isPrivacyMode={isPrivacyMode}
             companyId={companyId}
+            codFilial={selectedFilial}
+            activeBranchLabel={isMultiBranch ? activeBranchLabel : null}
+            availableFiliais={isMultiBranch ? effectiveFiliais : []}
+            canViewAllFiliais={effectiveCanViewAll}
+            branchColorMap={branchColorMap}
           />
         </Suspense>
       )}

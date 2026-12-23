@@ -20,6 +20,8 @@ import {
   ErpFormaPagamentoDTO,
   ErpCaixaDTO,
   ErpTipoDocumentoDTO,
+  ErpFilialDTO,
+  BranchOptionDTO,
   AgentReleaseInfoDTO,
   BatchAgentUpdateResultDTO,
 } from '@ai-db/shared';
@@ -87,12 +89,38 @@ async function authFetch(input: string | URL, init: RequestInit = {}): Promise<R
   });
 }
 
+export async function fetchCompanyBranches(
+  companyId: string = 'empresa-piloto-001'
+): Promise<{
+  branches: BranchOptionDTO[];
+  canViewAll: boolean;
+  defaultFilial: number | null;
+  multiBranchEnabled: boolean;
+}> {
+  if (isDemoContext(companyId)) {
+    return {
+      branches: [],
+      canViewAll: false,
+      defaultFilial: null,
+      multiBranchEnabled: false,
+    };
+  }
+  const params = new URLSearchParams({ companyId });
+  const res = await authFetch(`${API_BASE}/dashboard/branches?${params.toString()}`);
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.message || 'Falha ao carregar filiais');
+  }
+  return res.json();
+}
+
 export async function fetchDashboardOverview(
   companyId: string = 'empresa-piloto-001',
   period: DashboardPeriod = 'dia',
   dataInicio?: string,
   dataFim?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  codFilial?: number | null
 ): Promise<DashboardOverviewDTO> {
   if (isDemoContext(companyId)) {
     const demo = await loadDemoDataset();
@@ -105,6 +133,9 @@ export async function fetchDashboardOverview(
   });
   if (dataInicio) params.set('dataInicio', dataInicio);
   if (dataFim) params.set('dataFim', dataFim);
+  if (codFilial !== undefined && codFilial !== null) {
+    params.set('codFilial', String(codFilial));
+  }
 
   const res = await authFetch(`${API_BASE}/dashboard/overview?${params.toString()}`, { signal });
   if (!res.ok) {
@@ -125,7 +156,8 @@ export async function fetchDashboardDetails(
   dataFim?: string,
   busca?: string,
   statusPedido?: string,
-  codForma?: string
+  codForma?: string,
+  codFilial?: number | null
 ): Promise<DashboardDetailsResponseDTO> {
   if (isDemoContext(companyId)) {
     const demo = await loadDemoDataset();
@@ -150,6 +182,9 @@ export async function fetchDashboardDetails(
   if (busca) params.set('busca', busca);
   if (statusPedido) params.set('statusPedido', statusPedido);
   if (codForma) params.set('codForma', codForma);
+  if (codFilial !== undefined && codFilial !== null) {
+    params.set('codFilial', String(codFilial));
+  }
 
   const res = await authFetch(`${API_BASE}/dashboard/details?${params.toString()}`);
   if (!res.ok) {
@@ -166,7 +201,8 @@ export async function fetchItems(
   busca: string = '',
   filtroEstoque: 'todos' | 'com_estoque' | 'sem_estoque' = 'todos',
   limite: number = 40,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  codFilial?: number | null
 ): Promise<{ success: boolean; count: number; items: ItemProdutoDTO[]; config?: ItensConfig }> {
   if (isDemoContext(companyId)) {
     const demo = await loadDemoDataset();
@@ -179,6 +215,9 @@ export async function fetchItems(
     filtroEstoque,
     limite: String(limite),
   });
+  if (codFilial !== undefined && codFilial !== null) {
+    params.set('codFilial', String(codFilial));
+  }
   const res = await authFetch(`${API_BASE}/items?${params.toString()}`, { signal });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
@@ -191,14 +230,21 @@ export async function sendChatMessage(
   message: string,
   companyId: string = 'empresa-piloto-001',
   history?: Array<{ role: 'user' | 'assistant'; content: string }>,
-  mode: CopilotMode = 'direta'
+  mode: CopilotMode = 'direta',
+  codFilial?: number | null
 ): Promise<Partial<ChatMessageDTO>> {
   const res = await authFetch(`${API_BASE}/chat/message`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ message, companyId, history, mode }),
+    body: JSON.stringify({
+      message,
+      companyId,
+      history,
+      mode,
+      ...(codFilial !== null && codFilial !== undefined ? { codFilial } : {}),
+    }),
   });
 
   if (!res.ok) {
@@ -215,7 +261,8 @@ export async function streamChatMessage(
   history: Array<{ role: 'user' | 'assistant'; content: string }> | undefined,
   onEvent: (event: ChatStreamEvent) => void,
   signal?: AbortSignal,
-  mode: CopilotMode = 'direta'
+  mode: CopilotMode = 'direta',
+  codFilial?: number | null
 ): Promise<void> {
   if (isDemoContext(companyId)) {
     const demoCopilot = await loadDemoCopilot();
@@ -229,7 +276,13 @@ export async function streamChatMessage(
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify({ message, companyId, history, mode }),
+    body: JSON.stringify({
+      message,
+      companyId,
+      history,
+      mode,
+      ...(codFilial !== null && codFilial !== undefined ? { codFilial } : {}),
+    }),
     signal,
   });
 
@@ -239,7 +292,7 @@ export async function streamChatMessage(
   }
 
   if (!res.body) {
-    const fallback = await sendChatMessage(message, companyId, history, mode);
+    const fallback = await sendChatMessage(message, companyId, history, mode, codFilial);
     if (fallback.content) {
       onEvent({ type: 'delta', text: fallback.content });
     }
@@ -401,6 +454,15 @@ export async function fetchErpTiposDocumento(slug: string): Promise<{ success: b
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || 'Erro ao consultar tipos de documento do ERP');
+  }
+  return res.json();
+}
+
+export async function fetchErpFiliais(slug: string): Promise<{ success: boolean; count: number; data: ErpFilialDTO[] }> {
+  const res = await authFetch(`${API_BASE}/admin/companies/${encodeURIComponent(slug)}/erp-filiais`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Erro ao consultar filiais do ERP');
   }
   return res.json();
 }
@@ -568,12 +630,13 @@ export async function createCompanyInvite(
   slug: string,
   email: string,
   role: string,
-  erpVendedorId?: string
+  erpVendedorId?: string,
+  allowedFiliais?: number[] | null
 ): Promise<{ success: boolean; data: CompanyInviteDTO }> {
   const res = await authFetch(`${API_BASE}/admin/companies/${encodeURIComponent(slug)}/invites`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, role, erpVendedorId }),
+    body: JSON.stringify({ email, role, erpVendedorId, allowedFiliais }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -597,12 +660,13 @@ export async function deleteCompanyInvite(slug: string, inviteId: string): Promi
 export async function updateUserRole(
   userId: string,
   role: string,
-  erpVendedorId?: string
+  erpVendedorId?: string,
+  allowedFiliais?: number[] | null
 ): Promise<{ success: boolean; data: UserProfileDTO }> {
   const res = await authFetch(`${API_BASE}/admin/users/${encodeURIComponent(userId)}/role`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ role, erpVendedorId }),
+    body: JSON.stringify({ role, erpVendedorId, allowedFiliais }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));

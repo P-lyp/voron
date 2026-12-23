@@ -6,13 +6,14 @@ import { CopilotScreen } from './screens/CopilotScreen.js';
 import type { ExploreSegment } from './screens/ExploreScreen.js';
 import { DashboardSkeleton } from './components/dashboard/DashboardSkeleton.js';
 import {
+  fetchCompanyBranches,
   fetchDashboardOverview,
   fetchCustomerRegistrations,
   fetchUnreadNotificationCount,
   fetchServerStatus,
   setCachedCompanyId,
 } from './services/api.js';
-import { DashboardOverviewDTO, DashboardPeriod } from '@ai-db/shared';
+import { BranchOptionDTO, DashboardOverviewDTO, DashboardPeriod } from '@ai-db/shared';
 import { useAuth } from './context/useAuth.js';
 import { VoronLogo } from './components/VoronLogo.js';
 import { supabase } from './services/supabase.js';
@@ -54,6 +55,11 @@ const NotificationsDrawer = lazy(() =>
 const CompanySuspendedScreen = lazy(() =>
   import('./screens/CompanySuspendedScreen.js').then((m) => ({
     default: m.CompanySuspendedScreen,
+  }))
+);
+const BranchSelectorSheet = lazy(() =>
+  import('./components/BranchSelectorSheet.js').then((m) => ({
+    default: m.BranchSelectorSheet,
   }))
 );
 
@@ -132,6 +138,12 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabType>(() => initialRoute.tab);
   const [exploreSegment, setExploreSegment] = useState<ExploreSegment>(() => initialRoute.exploreSegment);
   const mainScrollRef = useRef<HTMLElement>(null);
+  const [isScrolledPastBranchTrigger, setIsScrolledPastBranchTrigger] = useState(false);
+
+  useEffect(() => {
+    setIsScrolledPastBranchTrigger(false);
+  }, [activeTab]);
+
   const [dashboardData, setDashboardData] = useState<DashboardOverviewDTO | null>(null);
   const [agentOnlineStatus, setAgentOnlineStatus] = useState<boolean>(false);
 
@@ -162,6 +174,13 @@ export const App: React.FC = () => {
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
 
+  // Estado global de filiais (V1: Painel + Produtos)
+  const [branches, setBranches] = useState<BranchOptionDTO[]>([]);
+  const [canViewAllFiliais, setCanViewAllFiliais] = useState(false);
+  const [multiBranchEnabled, setMultiBranchEnabled] = useState(false);
+  const [selectedFilial, setSelectedFilial] = useState<number | null>(null);
+  const [isBranchSheetOpen, setIsBranchSheetOpen] = useState(false);
+
   const hasDashboardDataRef = useRef(false);
   const pendingPeriodSwitchRef = useRef(false);
   const dashboardAbortRef = useRef<AbortController | null>(null);
@@ -184,6 +203,74 @@ export const App: React.FC = () => {
       }
     }
   }, [company?.slug, isDemo]);
+
+  // Carrega filiais disponíveis e aplica preferência salva (validando permissões)
+  useEffect(() => {
+    if (!user || (!hasCompany && !isAdmin) || !effectiveCompanyId || isDemo) {
+      setBranches([]);
+      setCanViewAllFiliais(false);
+      setMultiBranchEnabled(false);
+      setSelectedFilial(null);
+      return;
+    }
+
+    let active = true;
+    const storageKey = `voron_selected_filial_${effectiveCompanyId}`;
+
+    fetchCompanyBranches(effectiveCompanyId)
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res.branches) ? res.branches : [];
+        setBranches(list);
+        setCanViewAllFiliais(Boolean(res.canViewAll));
+        setMultiBranchEnabled(Boolean(res.multiBranchEnabled));
+
+        if (!res.canViewAll) {
+          setSelectedFilial(res.defaultFilial ?? list[0]?.codfilial ?? null);
+          return;
+        }
+
+        try {
+          const savedRaw = localStorage.getItem(storageKey);
+          const savedNum = savedRaw ? Number(savedRaw) : NaN;
+          if (Number.isInteger(savedNum) && list.some((b) => b.codfilial === savedNum)) {
+            setSelectedFilial(savedNum);
+          } else {
+            setSelectedFilial(null);
+          }
+        } catch {
+          setSelectedFilial(null);
+        }
+      })
+      .catch(() => {
+        // Fallback silencioso caso o agente esteja offline
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user, hasCompany, isAdmin, effectiveCompanyId, isDemo]);
+
+  const handleSelectFilial = useCallback(
+    (codfilial: number | null) => {
+      if (codfilial === selectedFilial) return;
+      pendingPeriodSwitchRef.current = true;
+      setSelectedFilial(codfilial);
+      if (!isDemo && effectiveCompanyId) {
+        try {
+          const storageKey = `voron_selected_filial_${effectiveCompanyId}`;
+          if (codfilial === null) {
+            localStorage.removeItem(storageKey);
+          } else {
+            localStorage.setItem(storageKey, String(codfilial));
+          }
+        } catch {
+          // ignora em modo privado
+        }
+      }
+    },
+    [selectedFilial, effectiveCompanyId, isDemo]
+  );
 
   // Verificação leve de status do agente (para ProfileDrawer) sem sobrecarregar o banco com queries do dashboard
   useEffect(() => {
@@ -213,7 +300,8 @@ export const App: React.FC = () => {
       targetPeriod: DashboardPeriod = period,
       targetStart: string = customStartDate,
       targetEnd: string = customEndDate,
-      isPeriodSwitch: boolean = false
+      isPeriodSwitch: boolean = false,
+      targetFilial: number | null = selectedFilial
     ) => {
       dashboardAbortRef.current?.abort();
       const controller = new AbortController();
@@ -229,7 +317,8 @@ export const App: React.FC = () => {
           targetPeriod,
           targetPeriod === 'custom' ? targetStart : undefined,
           targetPeriod === 'custom' ? targetEnd : undefined,
-          controller.signal
+          controller.signal,
+          targetFilial
         );
         if (controller.signal.aborted) return;
         const wasInitialLoad = !hasDashboardDataRef.current;
@@ -240,6 +329,18 @@ export const App: React.FC = () => {
           });
         } else {
           setDashboardData(data);
+        }
+        if (Array.isArray(data.availableFiliais)) {
+          setBranches(data.availableFiliais);
+          if (typeof data.canViewAllFiliais === 'boolean') {
+            setCanViewAllFiliais(data.canViewAllFiliais);
+          }
+          if (data.availableFiliais.length > 1) {
+            setMultiBranchEnabled(true);
+          }
+          if (data.activeFilial !== undefined && data.canViewAllFiliais === false) {
+            setSelectedFilial(data.activeFilial);
+          }
         }
         setAgentOnlineStatus(Boolean(data.isOnline));
         setIsSuspended(false);
@@ -252,6 +353,8 @@ export const App: React.FC = () => {
           if (err.company?.activeUntil) {
             setSuspendedActiveUntil(err.company.activeUntil);
           }
+        } else if (err.code === 'FORBIDDEN_BRANCH_ACCESS') {
+          setSelectedFilial(null);
         } else {
           console.error('Erro ao buscar dados do painel:', err);
         }
@@ -263,7 +366,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [period, customStartDate, customEndDate, effectiveCompanyId]
+    [period, customStartDate, customEndDate, effectiveCompanyId, selectedFilial]
   );
 
   // Carrega o Painel sob demanda apenas quando o usuário abre a aba 'dados'
@@ -274,16 +377,16 @@ export const App: React.FC = () => {
     const isSwitch = pendingPeriodSwitchRef.current;
     pendingPeriodSwitchRef.current = false;
 
-    loadDashboardData(false, period, customStartDate, customEndDate, isSwitch);
+    loadDashboardData(false, period, customStartDate, customEndDate, isSwitch, selectedFilial);
     const interval = setInterval(() => {
-      loadDashboardData(false, period, customStartDate, customEndDate, false);
+      loadDashboardData(false, period, customStartDate, customEndDate, false, selectedFilial);
     }, 60000);
 
     return () => {
       clearInterval(interval);
       dashboardAbortRef.current?.abort();
     };
-  }, [activeTab, user, hasCompany, isAdmin, period, customStartDate, customEndDate, effectiveCompanyId, loadDashboardData]);
+  }, [activeTab, user, hasCompany, isAdmin, period, customStartDate, customEndDate, effectiveCompanyId, selectedFilial, loadDashboardData]);
 
   const handlePeriodChange = useCallback(
     (newPeriod: DashboardPeriod, customStart?: string, customEnd?: string) => {
@@ -538,6 +641,34 @@ export const App: React.FC = () => {
   const headerTitle =
     activeTab === 'copilot' ? 'Voron AI' : activeTab === 'dados' ? 'Painel' : 'Explorar';
   const isChatTab = activeTab === 'copilot';
+  const showBranchContextInHeader = activeTab === 'dados' || activeTab === 'explorar';
+  const canSwitchBranchInApp = multiBranchEnabled && canViewAllFiliais && branches.length > 1;
+  const canSwitchBranchNow = showBranchContextInHeader && canSwitchBranchInApp;
+  const activeBranchObj =
+    selectedFilial !== null ? branches.find((b) => b.codfilial === selectedFilial) : undefined;
+  const resolvedBranchLabel =
+    selectedFilial !== null
+      ? activeBranchObj?.label || `Filial ${selectedFilial}`
+      : canSwitchBranchInApp
+      ? 'Todas as filiais'
+      : multiBranchEnabled && branches.length === 1
+      ? branches[0].label
+      : null;
+  const activeBranchLabel = !showBranchContextInHeader ? null : resolvedBranchLabel;
+  const showHeaderBranchLabel =
+    activeTab === 'copilot'
+      ? !canSwitchBranchInApp && multiBranchEnabled && branches.length === 1
+        ? branches[0].label
+        : null
+      : !canSwitchBranchNow || isScrolledPastBranchTrigger
+      ? activeBranchLabel
+      : null;
+  const isHeaderBranchHighlighted = Boolean(
+    showHeaderBranchLabel &&
+      selectedFilial !== null &&
+      multiBranchEnabled &&
+      branches.length > 1
+  );
 
   return (
     <div className="fixed inset-0 h-[100dvh] bg-stone-200/50 flex justify-center font-sans overflow-hidden">
@@ -546,7 +677,7 @@ export const App: React.FC = () => {
           companyName={resolvedCompanyName}
           isOnline={isOnline}
           mode={headerMode}
-          onRefresh={() => loadDashboardData(true, period)}
+          onRefresh={() => loadDashboardData(true, period, customStartDate, customEndDate, false, selectedFilial)}
           isRefreshing={isRefreshing}
           isPrivacyMode={isPrivacyMode}
           onTogglePrivacy={() => setIsPrivacyMode((prev) => !prev)}
@@ -556,6 +687,8 @@ export const App: React.FC = () => {
           onOpenProfile={() => setIsProfileDrawerOpen(true)}
           onOpenNotifications={() => setIsNotificationsDrawerOpen(true)}
           unreadNotificationsCount={unreadNotificationsCount}
+          activeBranchLabel={showHeaderBranchLabel}
+          isBranchHighlighted={isHeaderBranchHighlighted}
           userInitials={
             profile?.fullName
               ? profile.fullName.slice(0, 2).toUpperCase()
@@ -565,6 +698,14 @@ export const App: React.FC = () => {
 
         <main
           ref={mainScrollRef}
+          onScroll={
+            !isChatTab
+              ? (e) => {
+                  const next = e.currentTarget.scrollTop > 48;
+                  setIsScrolledPastBranchTrigger((prev) => (prev === next ? prev : next));
+                }
+              : undefined
+          }
           className={
             isChatTab
               ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
@@ -600,6 +741,11 @@ export const App: React.FC = () => {
                     hasAutoCadastro={Boolean(company?.businessRules?.cadastro_clientes?.habilitado)}
                     resetSignal={chatResetSignal}
                     onHasMessagesChange={setHasChatMessages}
+                    selectedFilial={selectedFilial}
+                    activeBranchLabel={resolvedBranchLabel}
+                    availableFiliais={branches}
+                    canSwitchBranch={canSwitchBranchInApp}
+                    onOpenBranchSelector={() => setIsBranchSheetOpen(true)}
                   />
                 );
               })()}
@@ -617,6 +763,13 @@ export const App: React.FC = () => {
                     onPeriodChange={handlePeriodChange}
                     userRole={profile?.role || 'diretor'}
                     companyId={effectiveCompanyId}
+                    selectedFilial={selectedFilial}
+                    activeBranchLabel={activeBranchLabel}
+                    availableFiliais={branches}
+                    canViewAllFiliais={canViewAllFiliais}
+                    isMultiBranch={multiBranchEnabled && branches.length > 1}
+                    canSwitchBranch={canSwitchBranchNow}
+                    onOpenBranchSelector={() => setIsBranchSheetOpen(true)}
                   />
                 </Suspense>
               )}
@@ -634,6 +787,12 @@ export const App: React.FC = () => {
                     companyName={resolvedCompanyName}
                     pendingApprovalsCount={pendingApprovalsCount}
                     initialSegment={exploreSegment}
+                    selectedFilial={selectedFilial}
+                    activeBranchLabel={activeBranchLabel}
+                    isMultiBranch={multiBranchEnabled && branches.length > 1}
+                    availableFiliais={branches}
+                    canSwitchBranch={canSwitchBranchNow}
+                    onOpenBranchSelector={() => setIsBranchSheetOpen(true)}
                   />
                 </Suspense>
               )}
@@ -669,6 +828,19 @@ export const App: React.FC = () => {
               onClose={() => setIsNotificationsDrawerOpen(false)}
               onUnreadCountChange={(count) => setUnreadNotificationsCount(count)}
               companyId={effectiveCompanyId}
+            />
+          </Suspense>
+        )}
+
+        {isBranchSheetOpen && (
+          <Suspense fallback={null}>
+            <BranchSelectorSheet
+              isOpen={isBranchSheetOpen}
+              onClose={() => setIsBranchSheetOpen(false)}
+              branches={branches}
+              selectedFilial={selectedFilial}
+              canViewAll={canViewAllFiliais}
+              onSelectFilial={handleSelectFilial}
             />
           </Suspense>
         )}

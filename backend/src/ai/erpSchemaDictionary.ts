@@ -1,4 +1,12 @@
-import { CompanyDTO, RolePermissions, UserRole } from '@ai-db/shared';
+import { BranchOptionDTO, CompanyDTO, RolePermissions, UserRole } from '@ai-db/shared';
+
+export interface SchemaBranchContext {
+  multiBranchEnabled: boolean;
+  permittedBranches: BranchOptionDTO[];
+  activeFilial: number | null;
+  hasUserRestriction: boolean;
+  hasInactiveConfigured?: boolean;
+}
 
 export interface SchemaContextResult {
   schemaPrompt: string;
@@ -7,6 +15,11 @@ export interface SchemaContextResult {
   requireEntradasOnlyOnExtrato: boolean;
   allowCostColumns: boolean;
   allowPurchaseMovements: boolean;
+  allowedCodFiliais?: number[];
+  enforceBranchFilter: boolean;
+  activeFilial?: number | null;
+  ignorarPrevisoes?: boolean;
+  tiposDocumentoFinanceiro?: string[];
 }
 
 export interface SqlValidationOptions {
@@ -15,6 +28,11 @@ export interface SqlValidationOptions {
   requireEntradasOnlyOnExtrato?: boolean;
   allowCostColumns?: boolean;
   allowPurchaseMovements?: boolean;
+  allowedCodFiliais?: number[];
+  enforceBranchFilter?: boolean;
+  activeFilial?: number | null;
+  ignorarPrevisoes?: boolean;
+  tiposDocumentoFinanceiro?: string[];
   maxRows?: number;
   maxAllowedRows?: number;
 }
@@ -403,6 +421,160 @@ export function validateSafeAnalyticalSql(
     }
   }
 
+  // 10a. Proteção contra fan-out (multiplicar cabeçalho TMOV ao fazer JOIN com TMOVITENS)
+  if (referencedTables.includes('TMOV') && referencedTables.includes('TMOVITENS')) {
+    if (/\bSUM\s*\([^)]*\b(?:VALORLIQUIDO|VALORBRUTO)\b/.test(upperNoLiterals)) {
+      return {
+        valid: false,
+        error:
+          'ERRO DE GRANULARIDADE (FAN-OUT): JAMAIS use SUM(v.VALORLIQUIDO) ou SUM(v.VALORBRUTO) na mesma consulta que faz JOIN com TMOVITENS (multiplica o cabeçalho pela quantidade de itens!). Calcule a receita líquida por item usando (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0) - COALESCE(i.RATEIODESCSERV,0) + COALESCE(i.VALORDESP,0) + COALESCE(i.RATEIODESP,0) + COALESCE(i.RATEIOSEGURO,0) + COALESCE(i.RATEIOFRETE,0)) ou separe em 2 consultas (cabeçalho TMOV sem TMOVITENS vs. itens TMOVITENS).',
+      };
+    }
+  }
+
+  // 10b. Isolamento estrito de filiais (CODFILIAL) quando houver restrição de usuário ou filiais inativas
+  if (
+    options.enforceBranchFilter &&
+    Array.isArray(options.allowedCodFiliais) &&
+    options.allowedCodFiliais.length > 0
+  ) {
+    const allowedFilialSet = new Set(options.allowedCodFiliais.map((n) => Number(n)));
+    const branchScopedTables = new Set([
+      'TMOV',
+      'FLAN',
+      'FEXTRATO',
+      'TPRODSALDO',
+      'FSESSAOCAIXA',
+      'TPRODCUSTOHIST',
+      'TPLANILHAPRECO',
+    ]);
+    const hasBranchScopedTable = referencedTables.some((t) => branchScopedTables.has(t));
+
+    if (/\bSALDOGERALFISICO2?\b/.test(upperNoLiterals)) {
+      return {
+        valid: false,
+        error:
+          'Com restrição ou filtro de filial ativo, não utilize SALDOGERALFISICO ou SALDOGERALFISICO2 (somam todas as filiais). Calcule o saldo pela tabela TPRODSALDO filtrando CODFILIAL.',
+      };
+    }
+
+    if (
+      referencedTables.includes('FLANRATCCUSTO') &&
+      !referencedTables.includes('FLAN') &&
+      !referencedTables.includes('FEXTRATO') &&
+      !referencedTables.includes('TMOV')
+    ) {
+      return {
+        valid: false,
+        error:
+          'Com restrição de filial ativa, ao consultar FLANRATCCUSTO faça JOIN com FLAN, FEXTRATO ou TMOV filtrado por CODFILIAL.',
+      };
+    }
+
+    if (hasBranchScopedTable) {
+      const hasNegativeBranchFilter =
+        /\bCODFILIAL\s*(?:<>|!=)\s*/.test(upperRaw) ||
+        /\bCODFILIAL\s+NOT\s+IN\b/.test(upperRaw) ||
+        /\bCODFILIAL\s+IS\s+NULL\b/.test(upperRaw);
+      if (hasNegativeBranchFilter) {
+        return {
+          valid: false,
+          error:
+            'Filtre CODFILIAL exclusivamente com igualdade (=) ou lista IN contendo apenas códigos de filiais autorizadas.',
+        };
+      }
+
+      const foundCodes: number[] = [];
+      const eqRegex = /\b(?:[A-Z0-9_]+\.)?CODFILIAL\s*=\s*'?(\d+)'?/g;
+      let eqMatch: RegExpExecArray | null;
+      while ((eqMatch = eqRegex.exec(upperRaw)) !== null) {
+        foundCodes.push(Number(eqMatch[1]));
+      }
+
+      const inRegex = /\b(?:[A-Z0-9_]+\.)?CODFILIAL\s+IN\s*\(([^)]+)\)/g;
+      let inMatch: RegExpExecArray | null;
+      while ((inMatch = inRegex.exec(upperRaw)) !== null) {
+        const inner = inMatch[1];
+        const parts = inner.split(',').map((p) => p.trim().replace(/^'|'$/g, ''));
+        for (const p of parts) {
+          if (!/^\d+$/.test(p)) {
+            return {
+              valid: false,
+              error: 'Use apenas códigos numéricos explícitos em CODFILIAL IN (...).',
+            };
+          }
+          foundCodes.push(Number(p));
+        }
+      }
+
+      if (foundCodes.length === 0) {
+        const allowedHint = options.allowedCodFiliais.join(', ');
+        return {
+          valid: false,
+          error: `Com restrição de filial ativa, filtre obrigatoriamente CODFILIAL (valores autorizados: ${allowedHint}) em tabelas por filial.`,
+        };
+      }
+
+      const unauthorized = foundCodes.filter((c) => !allowedFilialSet.has(c));
+      if (unauthorized.length > 0) {
+        return {
+          valid: false,
+          error: 'A consulta referenciou uma filial fora do escopo autorizado para este usuário.',
+        };
+      }
+    }
+  }
+
+  // 10c. Evita usar SALDOGERALFISICO/SALDOGERALFISICO2 quando há 1 filial ativa selecionada no app
+  if (!options.enforceBranchFilter && options.activeFilial && options.activeFilial > 0) {
+    if (/\bSALDOGERALFISICO2?\b/.test(upperNoLiterals)) {
+      return {
+        valid: false,
+        error: `O aplicativo está filtrado na filial selecionada (CODFILIAL = ${options.activeFilial}). NÃO utilize SALDOGERALFISICO ou SALDOGERALFISICO2 (somam todas as filiais). Calcule o estoque desta filial usando SUM(s.SALDOFISICO1) em TPRODSALDO filtrando s.CODFILIAL = ${options.activeFilial} (e filtre v.CODFILIAL = ${options.activeFilial} em TMOV), ou agrupe explicitamente por s.CODFILIAL caso o usuário tenha pedido comparação entre filiais.`,
+      };
+    }
+  }
+
+  // 10d. Proteção financeira obrigatória em FLAN (exclui previsões PRE e créditos DV em aberto/inadimplência)
+  if (referencedTables.includes('FLAN')) {
+    const tiposDoc = (options.tiposDocumentoFinanceiro || [])
+      .map((t) => String(t).trim().toUpperCase())
+      .filter(Boolean);
+    const tiposDocSql = tiposDoc.map((t) => `'${t.replace(/'/g, "''")}'`).join(', ');
+    const ignorarPrev = options.ignorarPrevisoes !== false;
+
+    const hasClassNotInP =
+      /\bCLASSIFICACAO\b/.test(upperNoLiterals) &&
+      (/\bNOT\s+IN\s*\([^)]*'P'/.test(upperRaw) ||
+        /\bCLASSIFICACAO\b[^=<>!]*?(?:<>|!=)\s*'P'/.test(upperRaw));
+    const hasExplicitNotPre =
+      /\b(?:[A-Z0-9_]+\.)?CODTDO\s*(?:<>|!=)\s*'PRE'/.test(upperRaw) ||
+      /\b(?:[A-Z0-9_]+\.)?CODTDO\s+NOT\s+IN\s*\([^)]*'PRE'/.test(upperRaw);
+
+    const codTdoInMatch = /\b(?:[A-Z0-9_]+\.)?CODTDO\s+IN\s*\(([^)]+)\)/.exec(upperRaw);
+    const codTdoEqMatch = /\b(?:[A-Z0-9_]+\.)?CODTDO\s*=\s*'([^']+)'/.exec(upperRaw);
+    const hasPositiveCodTdoWithoutPre =
+      Boolean(codTdoInMatch && !/'PRE'/.test(codTdoInMatch[1])) ||
+      Boolean(codTdoEqMatch && codTdoEqMatch[1] !== 'PRE');
+
+    if (ignorarPrev && !hasClassNotInP && !hasExplicitNotPre && !hasPositiveCodTdoWithoutPre) {
+      const tdoHint = tiposDocSql ? ` e f.CODTDO IN (${tiposDocSql})` : '';
+      return {
+        valid: false,
+        error: `FILTRO FINANCEIRO OBRIGATÓRIO (PREVISÕES): Esta empresa exclui títulos de previsão (PRE). Ao consultar FLAN, faça obrigatoriamente LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA e filtre COALESCE(td.CLASSIFICACAO, '') NOT IN ('P', 'V', 'D') AND (f.CODTDO IS NULL OR f.CODTDO <> 'PRE')${tdoHint} para não inflar saldos em aberto com previsões ou créditos de devolução.`,
+      };
+    }
+
+    const isOpenOrOverdueQuery =
+      /\bSTATUSLAN\s*=\s*'A'/.test(upperRaw) || /\bDATAVENCIMENTO\s*</.test(upperRaw);
+    if (tiposDoc.length > 0 && isOpenOrOverdueQuery && !hasPositiveCodTdoWithoutPre) {
+      return {
+        valid: false,
+        error: `FILTRO FINANCEIRO OBRIGATÓRIO (TIPOS DE DOCUMENTO): Ao consultar saldos em aberto ou inadimplência em FLAN para esta empresa, filtre obrigatoriamente f.CODTDO IN (${tiposDocSql}) e exclua previsões/vales/devoluções via LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA com COALESCE(td.CLASSIFICACAO, '') NOT IN ('P', 'V', 'D') (evita incluir créditos de devolução DV como inadimplência).`,
+      };
+    }
+  }
+
   // 11. Limite automático de linhas (SELECT FIRST N) com teto máximo de segurança
   const defaultRows = options.maxRows ?? 30;
   const maxAllowedRows = options.maxAllowedRows ?? 50;
@@ -431,7 +603,8 @@ export function validateSafeAnalyticalSql(
 export function buildSchemaContextForRole(
   company?: CompanyDTO,
   perms?: RolePermissions,
-  userRole?: UserRole | string
+  userRole?: UserRole | string,
+  branchContext?: SchemaBranchContext
 ): SchemaContextResult {
   const codsVendaArr = company?.businessRules?.movimentos?.venda?.length
     ? company.businessRules.movimentos.venda
@@ -456,9 +629,10 @@ export function buildSchemaContextForRole(
     codsDevolCompraArr.length > 0
       ? `v.CODTMV IN (${codsDevolCompraArr.map((c) => `'${c}'`).join(', ')})`
       : `SUBSTRING(v.CODTMV FROM 1 FOR 4) = '1.3.'`;
-  const tiposDoc = (company?.businessRules?.financeiro?.tiposDocumento || ['DP', 'BO'])
-    .map((c) => `'${c}'`)
-    .join(', ');
+  const tiposDocArr = (company?.businessRules?.financeiro?.tiposDocumento || ['DP', 'BO'])
+    .map((c) => String(c).trim().toUpperCase())
+    .filter(Boolean);
+  const tiposDoc = tiposDocArr.map((c) => `'${c}'`).join(', ');
   const ignorarPrevisoes = company?.businessRules?.financeiro?.ignorarPrevisoes !== false;
   const codCaixa = company?.businessRules?.financeiro?.codCaixa?.trim();
   const tabelaPreco = company?.businessRules?.itens?.tabelaPreco === 'PRECO2' ? 'PRECO2' : 'PRECO1';
@@ -487,6 +661,7 @@ export function buildSchemaContextForRole(
   const allowedTables: string[] = [
     // Bloco 1: Comercial, Pagamentos & Conversão
     'TMOV',
+    'TTIPOMOV',
     'TMOVITENS',
     'TCONDPGTO',
     'TPROMOCAO',
@@ -520,7 +695,8 @@ export function buildSchemaContextForRole(
 
   const comprasRule = allowPurchaseMovements
     ? `  * TAXONOMIA CODTMV: 1.1.xx=Pedidos/Solicitações de compra, 1.2.xx=Compras/Entradas, 1.3.xx=Devoluções de compra ao fornecedor, 2.1.xx=Orçamentos/Pré-vendas, 2.2.xx=Vendas/Saídas/NFs, 2.3.xx=Devoluções de venda, 4.xx.xx=Ajustes/Transferências de estoque.
-  * COMPRAS REAIS DE MERCADORIA (evite somar 1.2.% genérico que inclui imobilizado 1.2.10 e remessa garantia/conserto 1.2.16/1.2.17): filtre ${codsCompraSql}; devoluções de compra ao fornecedor: ${codsDevolCompraSql} (aplique sinal -1 ao apurar compras líquidas!); devoluções de venda: ${codsDevolVendaSql} (aplique sinal -1 ao apurar vendas líquidas!).`
+  * COMPRAS REAIS DE MERCADORIA (evite somar 1.2.% genérico que inclui imobilizado 1.2.10 e remessa garantia/conserto 1.2.16/1.2.17): filtre ${codsCompraSql}; devoluções de compra ao fornecedor: ${codsDevolCompraSql} (aplique sinal -1 ao apurar compras líquidas!); devoluções de venda: ${codsDevolVendaSql} (aplique sinal -1 ao apurar vendas líquidas!).
+  * TRANSFERÊNCIAS E AJUSTES DE ESTOQUE (4.xx.xx e entradas de transferência): JAMAIS agregue v.CODTMV LIKE '4.%' ou STARTING WITH '4.' de forma genérica, pois mistura Solicitações de Transferência (ex.: 4.1.06), Transferências efetivas entre filiais (ex.: 4.1.21) e Ajustes de Saldo (ex.: 4.1.08, geralmente com valor zero), duplicando quantidades! Em perguntas sobre transferências entre filiais, inspecione primeiro os tipos existentes fazendo JOIN TTIPOMOV tm ON tm.CODTIPOMOV = v.CODTMV AND tm.CODEMPRESA = v.CODEMPRESA (agrupando por v.CODTMV, tm.NOME, v.CODFILIAL com COUNT(*) e SUM(v.VALORLIQUIDO)) e filtre APENAS o(s) código(s) efetivo(s) de transferência (ex.: 4.1.21 na saída ou 1.2.17 na entrada), excluindo solicitações e ajustes de saldo.`
     : `  * TAXONOMIA CODTMV (clientes): 2.1.xx=Orçamentos/Pré-vendas, 2.2.xx=Vendas/Saídas/NFs, 2.3.xx=Devoluções de venda (${codsDevolVendaSql}).
   * RESTRIÇÃO DO CARGO: consulte apenas vendas (${codsVenda}), orçamentos (${codsOrcamento}) e devoluções de venda em TMOV; movimentações de compras/entradas (1.x.xx) não estão autorizadas.`;
 
@@ -538,8 +714,10 @@ export function buildSchemaContextForRole(
   * ORÇAMENTOS VÁLIDOS: (v.STATUS IS NULL OR v.STATUS <> 'C') AND v.DATACANCELAMENTOMOV IS NULL AND v.CODTMV IN (${codsOrcamento}).
 ${comprasRule}
   * NÃO USE em TMOV: DATAABERTURA, DATAENCERRAMENTO, HORASAIDA (ficam vazias no TGA).
+- TTIPOMOV (cadastro de tipos de movimento): CODTIPOMOV (PK, liga em TMOV.CODTMV), CODEMPRESA, NOME (descrição oficial do tipo de movimento — útil para distinguir Transferência efetiva vs. Solicitação vs. Ajuste em 4.xx.xx).
 - TMOVITENS (itens): IDMOV (FK TMOV), NSEQ, CODEMPRESA, CODPRD (FK TPRODUTO), DESCRICAO (VARCHAR 100), CODUND, QUANTIDADE (sempre qualifique i.QUANTIDADE pois TMOV também tem QUANTIDADE), PRECOUNITARIO, VALORTOTALITEM (bruto do item = QTD * PRECOUNITARIO), VALORDESC, RATEIODESC, RATEIODESCSERV, VALORDESP, RATEIODESP, RATEIOSEGURO, RATEIOFRETE, STATUS ('D'=Normal, 'P'=Parcialmente Atendido, 'A'=Atendido), DATAEMISSAO, DATAHORAINCLUSAO (TIMESTAMP), IDPROMOCAO (FK TPROMOCAO; ATENÇÃO: 0 ou NULL = preço normal; para promoção filtre SEMPRE COALESCE(i.IDPROMOCAO, 0) > 0), CODVEN1, PERCCOM1, CODDEPARTAMENTO${itemCostCols}.
   * Receita líquida do item (padrão TGA): (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0) - COALESCE(i.RATEIODESCSERV,0) + COALESCE(i.VALORDESP,0) + COALESCE(i.RATEIODESP,0) + COALESCE(i.RATEIOSEGURO,0) + COALESCE(i.RATEIOFRETE,0)) [aplicar * -1 em 2.3./1.3.].
+  * PROIBIDO (FAN-OUT): JAMAIS use SUM(v.VALORLIQUIDO) ou SUM(v.VALORBRUTO) com JOIN TMOVITENS (multiplica o pedido pela qtd. de itens!). Use a receita líquida do item acima ou separe em 2 consultas.
   * Departamento efetivo do item: IIF(COALESCE(v.CODDEPARTAMENTO, '') = '', p.CODDEPARTAMENTO, v.CODDEPARTAMENTO).
   * NÃO USE em TMOVITENS: VALORLIQUIDO e MARGEMLUCRO (ficam zeradas/nulas no TGA).
 - TCONDPGTO (condições de pagamento): CODCONDPGTO (PK), CODEMPRESA, NOME, AVISTA ('T'=À vista, 'F' ou NULL=A prazo), QUANTASVEZES1, PRAZO1, CODFORMA (FK FFORMAPAG), COMISSAO1, COMISSAO2, INATIVO.
@@ -606,8 +784,8 @@ ${comprasRule}
 4. FINANCEIRO, TÍTULOS E CENTROS DE CUSTO (DRE):
 - FLAN (títulos pagar/receber): IDLAN (PK), CODEMPRESA, CODFILIAL, IDMOV (FK TMOV.IDMOV — vínculo direto com a venda/compra), PAGREC ('R'|'P'), CODCFO (FK FCFO), CODTDO (FK FTIPODOC.CODTIPODOC), CODPORT (portador boleto), CODFORMA (FK FFORMAPAG), CODCAIXA (FK FCAIXA), CODVEN (FK TVENDEDOR), CCUSTO (FK FCCUSTO.COD), CODDEPARTAMENTO, NUMERODOCUMENTO, PARCELA, NUMEROCHEQUE, DATAEMISSAO, DATAVENCIMENTO, DATABAIXA, VALORORIGINAL, VALORBAIXADO, VALORJUROS, VALORMULTA, VALORDESCONTO, JUROSDIA, PERCMULTA, DESCONTADO, INATIVO, STATUSLAN ('A'=Aberto, 'B'=Baixado, 'C'=Cancelado, 'F'=Faturado/Substituído), HISTORICO.
 ${finRule}
-  * FILTROS OFICIAIS TGA EM FLAN: EXCLUA SEMPRE STATUSLAN IN ('C', 'F') (pois 'F' foi refaturado), filtre (INATIVO = 'F' OR INATIVO IS NULL), COALESCE(DESCONTADO, 'F') = 'F' (exclui duplicatas descontadas em banco), e em aberto padrão (NUMEROCHEQUE IS NULL OR TRIM(NUMEROCHEQUE) = '') + LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA com COALESCE(td.CLASSIFICACAO, '') NOT IN ('P', 'V') (exclui Previsões e Vale Compra).
-  * Valor original em aberto: COALESCE(VALORORIGINAL - COALESCE(VALORBAIXADO, 0), VALORORIGINAL) com STATUSLAN = 'A' (NÃO use VLR_SALDO, que fica zerado em DP/BO). Documentos configurados da empresa: CODTDO IN (${tiposDoc})${ignorarPrevisoes ? " e (CODTDO <> 'PRE' OR CODTDO IS NULL)" : ''}.
+  * FILTROS OFICIAIS TGA EM FLAN: EXCLUA SEMPRE STATUSLAN IN ('C', 'F') (pois 'F' foi refaturado), filtre (INATIVO = 'F' OR INATIVO IS NULL), COALESCE(DESCONTADO, 'F') = 'F' (exclui duplicatas descontadas em banco), e em aberto padrão (NUMEROCHEQUE IS NULL OR TRIM(NUMEROCHEQUE) = '') + LEFT JOIN FTIPODOC td ON td.CODTIPODOC = f.CODTDO AND td.CODEMPRESA = f.CODEMPRESA com COALESCE(td.CLASSIFICACAO, '') NOT IN ('P', 'V', 'D') (exclui Previsões, Vale Compra e créditos de Devolução DV).
+  * Valor original em aberto: COALESCE(VALORORIGINAL - COALESCE(VALORBAIXADO, 0), VALORORIGINAL) com STATUSLAN = 'A' (NÃO use VLR_SALDO, que fica zerado em DP/BO). OBRIGATÓRIO em consultas de saldo em aberto/inadimplência: filtre f.CODTDO IN (${tiposDoc})${ignorarPrevisoes ? " AND (f.CODTDO IS NULL OR f.CODTDO <> 'PRE')" : ''}.
 - FTIPODOC (tipos de documento): CODTIPODOC (PK), CODEMPRESA, DESCRICAO, PAGREC, CLASSIFICACAO ('N'=Normal, 'P'=Previsão, 'V'=Vale Compra, 'A'=Adiantamento, 'D'=Devolução/Crédito), PERCJUROS, CARENCIAJUROS, CARENCIAMULTA, INATIVO.
 - FCCUSTO (plano de contas / centros de custo): COD (PK), CODEMPRESA, DESCRICAO, TIPO ('C'=Crédito/Receita, 'D'=Débito/Despesa), FIXOOUVARIAVEL ('F'=Fixo, 'V'=Variável), CLASSIFICACAO ('R'=Receita, 'D'=Despesa, 'I'=Investimento, 'O'=Outros), TIPOLANC ('A'=Analítico, 'S'=Sintético), INATIVO.
 - FLANRATCCUSTO (rateio por centro de custo): CODEMPRESA, IDLAN, CCUSTO (FK FCCUSTO.COD), ORIGEM ('L'=FLAN, 'E'=FEXTRATO, 'M'=TMOV), DATA, VALOR, DC ('C'|'D'), EFETIVADO ('T'|'F'), INATIVO ('F'=ativo), HISTORICO.
@@ -670,7 +848,7 @@ ${caixaRule}${codCaixa ? `\n  * Caixa padrão desta empresa: TRIM(CODCAIXA) = '$
       `8. Alarme de Custo que Subiu sem Reajuste de Preço: faça JOIN de TPRODCUSTOHIST h com a última alteração de cada produto no período (subconsulta GROUP BY CODPRD, CODEMPRESA com MAX(DATAALTERACAO)) e JOIN TPRODUTO p ON p.CODPRD=h.CODPRD AND p.CODEMPRESA=h.CODEMPRESA, filtrando WHERE h.CUSTO='CUSTOUNITARIO' AND COALESCE(h.VALORANTERIOR,0)>0 AND h.NOVOVALOR > h.VALORANTERIOR * 1.05 AND p.CODPRDPRINCIPAL IS NULL AND p.TIPO='P' AND COALESCE(p.INATIVO,'F')<>'T' AND COALESCE(p.${tabelaPreco},0)>0 AND (p.${dataBasePreco} IS NULL OR p.${dataBasePreco} < CAST(h.DATAALTERACAO AS DATE)). Retorne TODOS os itens qualificados (tanto os que ainda mantêm margem positiva reduzida quanto os que ficaram abaixo do custo!), selecionando p.CODPRD, p.NOMEFANTASIA, h.VALORANTERIOR, h.NOVOVALOR, CAST(((h.NOVOVALOR - h.VALORANTERIOR) * 100.0 / h.VALORANTERIOR) AS NUMERIC(10,2)) AS ALTA_PCT, p.${tabelaPreco} AS PRECO_VENDA, p.${dataBasePreco} AS DATA_PRECO, p.SALDOGERALFISICO, IIF(p.${tabelaPreco} > h.NOVOVALOR, 'Margem reduzida', 'Abaixo do custo') AS ALERTA, ordenados por ALTA_PCT DESC (e informe a contagem total de itens afetados via consulta âncora).`
     );
     recipes.push(
-      `9. Lucro Bruto, Falsos Campeões & Desconto vs. Lucro por Vendedor (padrão oficial TGA): venda líquida = SUM(sinal * (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0) - COALESCE(i.RATEIODESCSERV,0) + COALESCE(i.VALORDESP,0) + COALESCE(i.RATEIODESP,0) + COALESCE(i.RATEIOSEGURO,0) + COALESCE(i.RATEIOFRETE,0))); custo padrão oficial TGA (*Resumo de Lucro Bruto — Custo Unit. Atual*) = SUM(sinal * i.QUANTIDADE * COALESCE(p.CUSTOUNITARIO, 0)) (use i.CUSTOUNITARIO somente se pedirem custo histórico da época da venda, ou p.CUSTOMEDIO se pedirem custo médio). Na consulta âncora geral, calcule diretamente no SQL VENDA_LIQ, CUSTO_TOTAL, LUCRO_BRUTO, MARGEM_PCT ((LUCRO/VENDA)*100) e MARKUP_PCT ((LUCRO/CUSTO)*100) para evitar erro de arredondamento mental, sempre rotulando **Margem Bruta (% s/ venda)** e **Markup (% s/ custo)**. Para Falsos Campeões, pegue os Top 25 em faturamento (FROM (SELECT FIRST 25 ... ORDER BY VENDA DESC) t), filtre WHERE t.MARGEM_PCT < media_loja e ordene por ORDER BY t.MARGEM_PCT ASC — PROIBIDO filtrar LUCRO > 0 ou MARGEM > 0 no HAVING/WHERE, pois itens vendidos com margem NEGATIVA (prejuízo) são os falsos campeões mais graves! Para Desconto vs. Lucro por Vendedor, SEMPRE exiba Vendas (${codsVenda}) e Devoluções (${codsDevolVendaSql}) em colunas separadas e avise se algum código concentrar devoluções administrativas.`
+      `9. Lucro Bruto, Falsos Campeões & Desconto vs. Lucro por Vendedor (padrão oficial TGA): venda líquida = SUM(sinal * (i.VALORTOTALITEM - COALESCE(i.VALORDESC,0) - COALESCE(i.RATEIODESC,0) - COALESCE(i.RATEIODESCSERV,0) + COALESCE(i.VALORDESP,0) + COALESCE(i.RATEIODESP,0) + COALESCE(i.RATEIOSEGURO,0) + COALESCE(i.RATEIOFRETE,0))) — JAMAIS use SUM(v.VALORLIQUIDO) com JOIN TMOVITENS!; custo padrão oficial TGA (*Resumo de Lucro Bruto — Custo Unit. Atual*) = SUM(sinal * i.QUANTIDADE * COALESCE(p.CUSTOUNITARIO, 0)) (use i.CUSTOUNITARIO somente se pedirem custo histórico da época da venda, ou p.CUSTOMEDIO se pedirem custo médio). Na consulta âncora geral, calcule diretamente no SQL VENDA_LIQ, CUSTO_TOTAL, LUCRO_BRUTO, MARGEM_PCT ((LUCRO/VENDA)*100) e MARKUP_PCT ((LUCRO/CUSTO)*100) para evitar erro de arredondamento mental, sempre rotulando **Margem Bruta (% s/ venda)** e **Markup (% s/ custo)**. Para Falsos Campeões, pegue os Top 25 em faturamento (FROM (SELECT FIRST 25 ... ORDER BY VENDA DESC) t), filtre WHERE t.MARGEM_PCT < media_loja e ordene por ORDER BY t.MARGEM_PCT ASC — PROIBIDO filtrar LUCRO > 0 ou MARGEM > 0 no HAVING/WHERE, pois itens vendidos com margem NEGATIVA (prejuízo) são os falsos campeões mais graves! Para Desconto vs. Lucro por Vendedor, SEMPRE exiba Vendas (${codsVenda}) e Devoluções (${codsDevolVendaSql}) em colunas separadas e avise se algum código concentrar devoluções administrativas.`
     );
     recipes.push(
       `10. Concentração & Variação de Preço por Fornecedor: para compras líquidas por fornecedor, combine compras (${codsCompraSql}) e devoluções de compra (${codsDevolCompraSql} com sinal -1), usando COALESCE(NULLIF(TRIM(c.NOMEFANTASIA),''), c.NOME) e trazendo âncora total de compras + % de cada fornecedor. Para diferença de preço entre fornecedores no mesmo produto (últimos 12 meses), use apenas entradas de compra (${codsCompraSql}) agrupando por (CODPRD, CODUND, CODCFO) com >= 2 fornecedores na mesma unidade CODUND e volume relevante; sinalize variações extremas (>100%) como possível diferença de embalagem/imposto/frete na NF.`
@@ -696,10 +874,48 @@ ${caixaRule}${codCaixa ? `\n  * Caixa padrão desta empresa: TRIM(CODCAIXA) = '$
     );
   }
 
+  const enforceBranchFilter = Boolean(
+    branchContext &&
+      (branchContext.hasUserRestriction || branchContext.hasInactiveConfigured) &&
+      branchContext.permittedBranches.length > 0
+  );
+  const allowedCodFiliais = enforceBranchFilter
+    ? branchContext!.permittedBranches.map((b) => b.codfilial)
+    : undefined;
+
+  let branchSchemaSection = '';
+  if (
+    branchContext &&
+    branchContext.permittedBranches.length > 0 &&
+    (branchContext.multiBranchEnabled || branchContext.hasUserRestriction)
+  ) {
+    const branchList = branchContext.permittedBranches
+      .map((b) => `${b.codfilial} = ${b.label}${b.cidade ? ` (${b.cidade})` : ''}`)
+      .join('; ');
+    const activeLabel =
+      branchContext.activeFilial !== null
+        ? branchContext.permittedBranches.find((b) => b.codfilial === branchContext.activeFilial)
+            ?.label || `Filial ${branchContext.activeFilial}`
+        : 'Todas as filiais permitidas';
+
+    const mandatoryLine = enforceBranchFilter
+      ? `\n- **FILTRO OBRIGATÓRIO DE SEGURANÇA:** em toda consulta que usar TMOV, FLAN, FEXTRATO, TPRODSALDO, FSESSAOCAIXA, TPRODCUSTOHIST ou TPLANILHAPRECO, inclua obrigatoriamente CODFILIAL = X ou CODFILIAL IN (${allowedCodFiliais!.join(', ')}). NUNCA use SALDOGERALFISICO/SALDOGERALFISICO2 — use SUM(s.${colunaSaldo}) em TPRODSALDO filtrado por CODFILIAL. Em FLANRATCCUSTO, faça JOIN com FLAN, FEXTRATO ou TMOV filtrado por CODFILIAL.`
+      : '';
+
+    const defaultScopeLine =
+      branchContext.activeFilial !== null
+        ? `\n- Escopo padrão atual selecionado no app: **${activeLabel}** (CODFILIAL = ${branchContext.activeFilial}). Filtre OBRIGATORIAMENTE por CODFILIAL = ${branchContext.activeFilial} em TMOV, FLAN, FEXTRATO e TPRODSALDO — JAMAIS use SALDOGERALFISICO/SALDOGERALFISICO2 (use SUM(s.${colunaSaldo}) em TPRODSALDO WHERE s.CODFILIAL = ${branchContext.activeFilial}), exceto se o usuário pedir explicitamente outra filial autorizada ou comparação entre filiais.`
+        : `\n- Escopo padrão atual selecionado no app: **Todas as filiais permitidas**. Em perguntas gerais consolidadas, traga o total consolidado e, quando útil, quebre por CODFILIAL usando os nomes oficiais acima na resposta. Se o usuário mencionar uma filial específica na pergunta, filtre apenas aquele CODFILIAL.`;
+
+    branchSchemaSection = `\nCONTEXTO DE FILIAIS (GFILIAL É RESTRITA — USE ESTE MAPA OFICIAL):
+- Filiais autorizadas: [${branchList}].${defaultScopeLine}${mandatoryLine}
+`;
+  }
+
   const schemaPrompt = `
 DICIONÁRIO HOMOLOGADO DO ERP (FIREBIRD 5.0 - TGA.FDB v2.7 - MODO ANÁLISE AVANÇADA):
 Use EXCLUSIVAMENTE as tabelas abaixo em "executar_consulta_leitura_segura": [${allowedTables.join(', ')}].
-${sections.join('\n')}
+${branchSchemaSection}${sections.join('\n')}
 
 REGRAS OBRIGATÓRIAS DE SINTAXE E SEGURANÇA FIREBIRD 5.0:
 - Liste SEMPRE colunas explícitas no SELECT (JAMAIS use SELECT * ou alias.*; COUNT(*) é permitido).
@@ -719,12 +935,17 @@ RECEITAS ANALÍTICAS HOMOLOGADAS:
 ${recipes.join('\n')}
 `;
 
-  return {
+    return {
     schemaPrompt,
     allowedTables,
     requireReceberOnlyOnFlan,
     requireEntradasOnlyOnExtrato,
     allowCostColumns,
     allowPurchaseMovements,
+    allowedCodFiliais,
+    enforceBranchFilter,
+    activeFilial: branchContext?.activeFilial ?? null,
+    ignorarPrevisoes,
+    tiposDocumentoFinanceiro: tiposDocArr,
   };
 }

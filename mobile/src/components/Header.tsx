@@ -18,6 +18,8 @@ interface HeaderProps {
   onOpenNotifications?: () => void;
   unreadNotificationsCount?: number;
   userInitials?: string;
+  activeBranchLabel?: string | null;
+  isBranchHighlighted?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -35,6 +37,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenNotifications,
   unreadNotificationsCount = 0,
   userInitials: _userInitials = 'U',
+  activeBranchLabel,
+  isBranchHighlighted = false,
 }) => {
   const triggerHaptic = () => {
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
@@ -55,9 +59,21 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="max-w-md mx-auto h-16 px-4 flex items-center justify-between gap-2">
         {/* Identidade limpa da tela ativa */}
         <div className="flex flex-col justify-center min-w-0 flex-1">
-          <span className="text-[11px] font-semibold text-stone-500 truncate leading-tight">
-            {companyName}
-          </span>
+          <div className="text-[11px] font-semibold leading-tight flex items-center gap-1 min-w-0">
+            <span className="text-stone-500 truncate">{companyName}</span>
+            {activeBranchLabel && (
+              <>
+                <span className="text-stone-300 shrink-0">·</span>
+                <span
+                  className={`truncate transition-colors ${
+                    isBranchHighlighted ? 'text-emerald-800' : 'text-stone-500'
+                  }`}
+                >
+                  {activeBranchLabel}
+                </span>
+              </>
+            )}
+          </div>
           <span className="text-[18px] font-bold text-[#0f291e] tracking-tight leading-tight truncate">
             {title}
           </span>

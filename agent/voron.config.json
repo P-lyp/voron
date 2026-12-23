@@ -2,7 +2,7 @@
   "$schema": "./voron.config.schema.json",
   "version": "3.3.1",
   "gateway": {
-    "url": "wss://voronapi.onrender.com/agent-tunnel",
+    "url": "ws://localhost:3001/agent-tunnel",
     "companyId": "empresa-piloto-001",
     "agentToken": "token-secreto-agente-001"
   },

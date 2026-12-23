@@ -1,7 +1,10 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import { ViewTransition, startTransition } from '../utils/view-transitions.js';
 import { PackageSearch, Users } from 'lucide-react';
+import { BranchOptionDTO } from '@ai-db/shared';
 import { ItemsScreen } from './ItemsScreen.js';
+import { BranchSelectorTrigger } from '../components/BranchSelectorTrigger.js';
+import { buildBranchColorMap } from '../utils/branchColors.js';
 import { triggerHaptic } from '../utils/haptics.js';
 
 const CustomersScreen = lazy(() =>
@@ -15,6 +18,12 @@ interface ExploreScreenProps {
   companyName: string;
   pendingApprovalsCount?: number;
   initialSegment?: ExploreSegment;
+  selectedFilial?: number | null;
+  activeBranchLabel?: string | null;
+  isMultiBranch?: boolean;
+  availableFiliais?: BranchOptionDTO[];
+  canSwitchBranch?: boolean;
+  onOpenBranchSelector?: () => void;
 }
 
 export const ExploreScreen: React.FC<ExploreScreenProps> = ({
@@ -22,8 +31,18 @@ export const ExploreScreen: React.FC<ExploreScreenProps> = ({
   companyName,
   pendingApprovalsCount = 0,
   initialSegment = 'itens',
+  selectedFilial = null,
+  activeBranchLabel = null,
+  isMultiBranch = false,
+  availableFiliais,
+  canSwitchBranch = false,
+  onOpenBranchSelector,
 }) => {
   const [segment, setSegment] = useState<ExploreSegment>(initialSegment);
+  const branchColorMap = useMemo(
+    () => buildBranchColorMap(availableFiliais || []),
+    [availableFiliais]
+  );
 
   useEffect(() => {
     setSegment(initialSegment);
@@ -91,7 +110,22 @@ export const ExploreScreen: React.FC<ExploreScreenProps> = ({
       <ViewTransition key={segment} enter="fade-in" exit="fade-out" default="none">
         <div>
           {segment === 'itens' ? (
-            <ItemsScreen companyId={companyId} />
+            <div className="space-y-2.5">
+              {canSwitchBranch && onOpenBranchSelector && (
+                <BranchSelectorTrigger
+                  activeBranchLabel={activeBranchLabel || 'Todas as filiais'}
+                  selectedFilial={selectedFilial}
+                  branchCount={(availableFiliais || []).length}
+                  branchColorMap={branchColorMap}
+                  onClick={onOpenBranchSelector}
+                />
+              )}
+              <ItemsScreen
+                companyId={companyId}
+                selectedFilial={selectedFilial}
+                activeBranchLabel={isMultiBranch ? activeBranchLabel : null}
+              />
+            </div>
           ) : (
             <Suspense
               fallback={

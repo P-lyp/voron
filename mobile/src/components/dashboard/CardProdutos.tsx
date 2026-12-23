@@ -32,21 +32,17 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
   onPeriodChange,
 }) => {
   return (
-    <section className="w-full bg-white border border-emerald-900/10 rounded-2xl p-5 shadow-sm">
-      <div className="flex items-center justify-between pb-3 border-b border-stone-100">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-emerald-100/70 text-emerald-800 flex items-center justify-center">
-            <Award className="w-4 h-4 stroke-[2]" />
-          </div>
-          <div>
-            <h2 className="text-[16px] font-bold text-[#0f291e] tracking-tight">
-              Principais Produtos
-            </h2>
-            <p className="text-[11px] font-medium text-stone-500">
-              {topProducts.length > 0 ? 'Top por contribuição de faturamento' : 'Sem produtos faturados no período'}
-            </p>
-          </div>
+    <section className="w-full bg-white border border-stone-200/90 rounded-2xl p-5 shadow-sm">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Award className="w-3.5 h-3.5 text-amber-700 stroke-[2.2] shrink-0" />
+          <span className="text-[11px] uppercase font-bold tracking-wider text-[#40584c] truncate">
+            Principais Produtos
+          </span>
         </div>
+        <span className="text-[11px] font-medium text-stone-400 shrink-0">
+          {topProducts.length > 0 ? 'Top faturamento' : 'Sem vendas'}
+        </span>
       </div>
 
       <div className={`transition-opacity duration-150 ${isPeriodLoading ? 'opacity-40' : 'opacity-100'}`}>
@@ -54,9 +50,11 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
           <div className="divide-y divide-stone-100">
             {topProducts.map((prod, idx) => {
               const productPercentage = revenue > 0 ? Math.max(1, Math.round((prod.total / revenue) * 100)) : 0;
+              const displayPct = prod.percent || productPercentage;
+              const barWidth = Math.min(Math.max(displayPct, 0), 100);
 
               return (
-                <div key={prod.name} className="py-3 flex flex-col gap-1">
+                <div key={prod.name} className="py-3 first:pt-1 last:pb-0 flex flex-col gap-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
@@ -68,7 +66,7 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
                       >
                         0{idx + 1}
                       </span>
-                      <span className="text-[13px] font-semibold text-[#11241a] leading-tight">
+                      <span className="text-[13px] font-semibold text-[#11241a] leading-tight line-clamp-2">
                         {toSentenceCase(prod.name)}
                       </span>
                     </div>
@@ -76,19 +74,32 @@ export const CardProdutos: React.FC<CardProdutosProps> = ({
                       {formatCurrency(prod.total, isPrivacyMode)}
                     </span>
                   </div>
-                  <div className="text-stone-500 text-[11px] flex items-center gap-1.5 ml-8">
-                    <span>
-                      {prod.quantity.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}{' '}
-                      {(prod.unit || 'un').toLowerCase()}
-                    </span>
-                    {productPercentage > 0 ? (
-                      <>
-                        <span className="text-stone-300">•</span>
-                        <span className="text-emerald-700 font-semibold">
-                          {prod.percent || productPercentage}% do faturamento
-                        </span>
-                      </>
-                    ) : null}
+                  <div className="ml-8">
+                    <div className="text-stone-500 text-[11px] flex items-center gap-1.5">
+                      <span>
+                        {prod.quantity.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}{' '}
+                        {(prod.unit || 'un').toLowerCase()}
+                      </span>
+                      {displayPct > 0 ? (
+                        <>
+                          <span className="text-stone-300">•</span>
+                          <span className="text-emerald-700 font-semibold">
+                            {displayPct}% do faturamento
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                    {displayPct > 0 && (
+                      <div className="w-full h-1 rounded-full bg-stone-100 overflow-hidden mt-1.5">
+                        <div
+                          className="h-full rounded-full transition-all duration-500"
+                          style={{
+                            width: `${barWidth}%`,
+                            backgroundColor: idx === 0 ? '#0f3928' : 'rgba(5, 150, 105, 0.45)',
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               );

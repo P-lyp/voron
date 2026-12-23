@@ -4,7 +4,7 @@
 ; ==============================================================================
 
 #define MyAppName "Voron - Agente Local"
-#define MyAppVersion "3.3.1"
+#define MyAppVersion "3.3.2"
 #define MyAppPublisher "Voron Sistemas"
 #define MyAppURL "https://voron.com.br"
 #define MyAppExeName "VoronTray.exe"

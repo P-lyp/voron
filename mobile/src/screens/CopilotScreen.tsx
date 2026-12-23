@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { ArrowUp, ArrowUpRight, LayoutGrid, Mic, MicOff, Sparkles, Square, Zap } from 'lucide-react';
-import { ChatMessageDTO, CopilotMode, RolePermissions, UserRole } from '@ai-db/shared';
+import { BranchOptionDTO, ChatMessageDTO, CopilotMode, RolePermissions, UserRole } from '@ai-db/shared';
 import { streamChatMessage } from '../services/api.js';
 import { VoronLogo } from '../components/VoronLogo.js';
 import { ChatMessageBubble } from '../components/chat/ChatMessageBubble.js';
+import { BranchSelectorTrigger } from '../components/BranchSelectorTrigger.js';
+import { buildBranchColorMap } from '../utils/branchColors.js';
 import {
   AdvancedAnalysesCatalog,
   AdvancedAnalysesSheet,
@@ -47,6 +49,11 @@ interface CopilotScreenProps {
   hasAutoCadastro?: boolean;
   resetSignal?: number;
   onHasMessagesChange?: (hasMessages: boolean) => void;
+  selectedFilial?: number | null;
+  activeBranchLabel?: string | null;
+  availableFiliais?: BranchOptionDTO[];
+  canSwitchBranch?: boolean;
+  onOpenBranchSelector?: () => void;
 }
 
 export const CopilotScreen: React.FC<CopilotScreenProps> = ({
@@ -61,6 +68,11 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
   hasAutoCadastro = false,
   resetSignal = 0,
   onHasMessagesChange,
+  selectedFilial = null,
+  activeBranchLabel = null,
+  availableFiliais,
+  canSwitchBranch = false,
+  onOpenBranchSelector,
 }) => {
   const isDemo = isDemoMode();
   const storageEngine =
@@ -127,6 +139,10 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
   const prevResetSignalRef = useRef<number>(resetSignal);
 
   const hasSpeechSupport = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const branchColorMap = useMemo(
+    () => buildBranchColorMap(availableFiliais || []),
+    [availableFiliais]
+  );
 
   const firstName = useMemo(() => {
     const clean = (userName || '').trim();
@@ -158,7 +174,9 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
 
     const base = [
       'Quanto faturamos hoje em vendas?',
-      'Qual mês vendeu mais este ano?',
+      ...(canSwitchBranch && selectedFilial === null
+        ? ['Compare o faturamento das filiais este mês']
+        : ['Qual mês vendeu mais este ano?']),
       'Quanto entrou e saiu por forma de pagamento hoje?',
       'Quais contas vencem esta semana?',
     ];
@@ -166,7 +184,7 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
       base.push('Gerar link de auto-cadastro de cliente');
     }
     return base;
-  }, [userRole, hasAutoCadastro, effectiveMode]);
+  }, [userRole, hasAutoCadastro, effectiveMode, canSwitchBranch, selectedFilial]);
 
   useEffect(() => {
     if (!allowAdvancedMode && copilotMode !== 'direta') {
@@ -412,7 +430,8 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
           }
         },
         controller.signal,
-        effectiveMode
+        effectiveMode,
+        selectedFilial
       );
     } catch (err: any) {
       if (err?.name === 'AbortError') {
@@ -447,6 +466,19 @@ export const CopilotScreen: React.FC<CopilotScreenProps> = ({
 
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full max-w-md w-full mx-auto">
+      {/* Seletor contextual de filial sincronizado com o Painel (apenas multi-filial com permissão) */}
+      {canSwitchBranch && onOpenBranchSelector && (
+        <div className="shrink-0 px-4 pt-2 pb-1.5 border-b border-stone-200/60 bg-[#f7f7f5]">
+          <BranchSelectorTrigger
+            activeBranchLabel={activeBranchLabel || 'Todas as filiais'}
+            selectedFilial={selectedFilial}
+            branchCount={(availableFiliais || []).length}
+            branchColorMap={branchColorMap}
+            onClick={onOpenBranchSelector}
+          />
+        </div>
+      )}
+
       {/* Área principal rolável: Empty State limpo ou Feed de Mensagens */}
       <div
         ref={messagesContainerRef}

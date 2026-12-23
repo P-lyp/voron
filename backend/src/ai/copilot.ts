@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { AgentManager } from '../gateway/agentManager.js';
 import { CompanyService } from '../services/companyService.js';
+import type { ResolvedBranchScope } from '../services/branchService.js';
 import {
   ToolName,
   CopilotMode,
@@ -120,6 +121,385 @@ export function resolveRolePermissions(company?: CompanyDTO, userRole?: string):
   return defaults;
 }
 
+const BRANCH_SCOPED_TOOLS = new Set<string>([
+  'consultar_resumo_vendas',
+  'consultar_vendas_por_mes',
+  'consultar_pedidos_orcamentos',
+  'consultar_ranking_produtos',
+  'consultar_ranking_clientes',
+  'consultar_itens',
+  'consultar_posicao_estoque',
+  'consultar_historico_cliente',
+  'consultar_fluxo_financeiro',
+  'consultar_extratos_formas_pagamento',
+  'consultar_vendedores_erp',
+]);
+
+function applyBranchScopeToToolArgs(
+  toolName: string,
+  args: Record<string, any>,
+  branchScope?: ResolvedBranchScope
+): { forbidden?: boolean; error?: string; singleFilial?: number | null } {
+  if (!branchScope || !BRANCH_SCOPED_TOOLS.has(toolName)) {
+    return { singleFilial: null };
+  }
+
+  const permittedCodes = branchScope.permittedBranches.map((b) => b.codfilial);
+  const permittedSet = new Set(permittedCodes);
+  const isMultiPermitted = branchScope.multiBranchEnabled && permittedCodes.length > 1;
+
+  const rawRequestedFilial = args.codFilial;
+  const rawEscopoFilial = String(args.escopoFilial || '').trim().toLowerCase();
+  delete args.escopoFilial;
+  delete args.codFilial;
+
+  let effectiveCodes: number[] | undefined;
+  let singleFilial: number | null = null;
+
+  if (rawRequestedFilial !== undefined && rawRequestedFilial !== null && String(rawRequestedFilial).trim() !== '') {
+    const reqNum = Number(rawRequestedFilial);
+    if (!Number.isInteger(reqNum) || reqNum <= 0) {
+      return {
+        forbidden: true,
+        error: 'Código de filial inválido. Use apenas códigos das filiais autorizadas.',
+      };
+    }
+    if ((branchScope.hasUserRestriction || permittedCodes.length > 0) && !permittedSet.has(reqNum)) {
+      return {
+        forbidden: true,
+        error: 'O usuário não possui permissão para consultar dados desta filial.',
+      };
+    }
+    effectiveCodes = [reqNum];
+    singleFilial = reqNum;
+  } else if (rawEscopoFilial === 'todas' || rawEscopoFilial === 'all') {
+    if (!branchScope.canViewAllFiliais && branchScope.hasUserRestriction) {
+      return {
+        forbidden: true,
+        error: 'O usuário possui acesso restrito apenas à(s) sua(s) filial(is) autorizada(s).',
+      };
+    }
+    if ((branchScope.hasUserRestriction || branchScope.hasInactiveConfigured) && permittedCodes.length > 0) {
+      effectiveCodes = permittedCodes;
+    } else {
+      effectiveCodes = undefined;
+    }
+    singleFilial = null;
+  } else if (branchScope.activeFilial !== null) {
+    effectiveCodes = [branchScope.activeFilial];
+    singleFilial = branchScope.activeFilial;
+  } else if (branchScope.queryFiliais && branchScope.queryFiliais.length > 0) {
+    effectiveCodes = branchScope.queryFiliais;
+    singleFilial = effectiveCodes.length === 1 ? effectiveCodes[0] : null;
+  } else {
+    effectiveCodes = undefined;
+    singleFilial = null;
+  }
+
+  if (effectiveCodes && effectiveCodes.length > 0) {
+    args.codFiliais = effectiveCodes;
+    if (effectiveCodes.length === 1) {
+      args.codFilial = effectiveCodes[0];
+    }
+  } else {
+    delete args.codFiliais;
+  }
+
+  const isConsolidatedScope = singleFilial === null && isMultiPermitted;
+
+  if (toolName === 'consultar_resumo_vendas') {
+    if (!isConsolidatedScope) {
+      args.agruparPorFilial = false;
+    } else if (args.agruparPorFilial === undefined) {
+      args.agruparPorFilial = true;
+    }
+  } else if (toolName === 'consultar_fluxo_financeiro') {
+    if (!isConsolidatedScope || args.consolidado !== true) {
+      args.agruparPorFilial = false;
+    } else if (args.agruparPorFilial === undefined) {
+      args.agruparPorFilial = true;
+    }
+  } else if (toolName === 'consultar_extratos_formas_pagamento') {
+    const isConsolidado = args.consolidado !== false;
+    if (!isConsolidatedScope || !isConsolidado) {
+      args.agruparPorFilial = false;
+    } else if (args.agruparPorFilial === undefined) {
+      args.agruparPorFilial = true;
+    }
+  } else if (toolName === 'consultar_itens') {
+    if (isConsolidatedScope) {
+      args.incluirSaldosFiliais = true;
+    }
+  }
+
+  return { singleFilial };
+}
+
+function getBranchLabel(cod: number, branchScope?: ResolvedBranchScope): string {
+  return branchScope?.branchNameMap.get(cod) || `Filial ${cod}`;
+}
+
+function getScopedBranchesForBreakdown(
+  args: Record<string, any>,
+  branchScope?: ResolvedBranchScope
+): number[] {
+  if (!branchScope) return [];
+  if (Array.isArray(args.codFiliais) && args.codFiliais.length > 0) {
+    return args.codFiliais.map((n: any) => Number(n)).filter((n: number) => Number.isInteger(n) && n > 0);
+  }
+  return branchScope.permittedBranches.map((b) => b.codfilial);
+}
+
+function aggregateSalesSummaryRows(
+  rows: any[],
+  isOrcamento: boolean,
+  args: Record<string, any>,
+  branchScope?: ResolvedBranchScope
+) {
+  const hasCodFilial = rows.some((r) => r && r.CODFILIAL !== undefined && r.CODFILIAL !== null);
+  if (!hasCodFilial) {
+    return { consolidated: rows[0] || null, porFilial: [] as Array<Record<string, any>> };
+  }
+
+  let totalVendas = 0;
+  let totalBruto = 0;
+  let totalDescontos = 0;
+  let totalLiquido = 0;
+  let totalFaturados = 0;
+  let valorFaturados = 0;
+  let totalParciais = 0;
+  let totalEmitidos = 0;
+  let valorEmitido = 0;
+
+  const byBranch = new Map<number, any>();
+  for (const r of rows) {
+    const cod = Number(r.CODFILIAL || 0);
+    if (!cod) continue;
+    byBranch.set(cod, r);
+    totalVendas += Number(r.TOTAL_VENDAS || 0);
+    totalBruto += Number(r.FATURAMENTO_BRUTO || 0);
+    totalDescontos += Number(r.TOTAL_DESCONTOS || 0);
+    totalLiquido += Number(r.FATURAMENTO_LIQUIDO ?? r.FATURAMENTO_TOTAL ?? 0);
+    totalFaturados += Number(r.TOTAL_FATURADOS || 0);
+    valorFaturados += Number(r.VALOR_FATURADOS || 0);
+    totalParciais += Number(r.TOTAL_PARCIAIS || 0);
+    totalEmitidos += Number(r.TOTAL_EMITIDOS || 0);
+    valorEmitido += Number(r.VALOR_EMITIDO || 0);
+  }
+
+  const branchCodes = Array.from(
+    new Set([...getScopedBranchesForBreakdown(args, branchScope), ...Array.from(byBranch.keys())])
+  ).sort((a, b) => a - b);
+
+  const porFilial = branchCodes.map((cod) => {
+    const r = byBranch.get(cod);
+    const val = Number(r?.FATURAMENTO_LIQUIDO ?? r?.FATURAMENTO_TOTAL ?? 0);
+    const qtd = Number(r?.TOTAL_VENDAS || 0);
+    if (isOrcamento) {
+      return {
+        filial: getBranchLabel(cod, branchScope),
+        valorEmAberto: Number(val.toFixed(2)),
+        qtdEmAberto: qtd,
+        qtdFaturados: Number(r?.TOTAL_FATURADOS || 0),
+        valorFaturados: Number(Number(r?.VALOR_FATURADOS || 0).toFixed(2)),
+        qtdParciais: Number(r?.TOTAL_PARCIAIS || 0),
+        qtdEmitidos: Number(r?.TOTAL_EMITIDOS || 0),
+      };
+    }
+    return {
+      filial: getBranchLabel(cod, branchScope),
+      faturamentoLiquido: Number(val.toFixed(2)),
+      vendas: qtd,
+      percentual: totalLiquido > 0 ? Number(((val / totalLiquido) * 100).toFixed(1)) : 0,
+      ...(r?.FATURAMENTO_BRUTO !== undefined
+        ? { faturamentoBruto: Number(Number(r.FATURAMENTO_BRUTO || 0).toFixed(2)) }
+        : {}),
+      ...(Number(r?.TOTAL_DESCONTOS || 0) > 0
+        ? { descontos: Number(Number(r.TOTAL_DESCONTOS || 0).toFixed(2)) }
+        : {}),
+    };
+  });
+
+  const ticketMedio = totalVendas > 0 ? Number((totalLiquido / totalVendas).toFixed(2)) : 0;
+  const consolidated = {
+    TOTAL_VENDAS: totalVendas,
+    FATURAMENTO_TOTAL: Number(totalLiquido.toFixed(2)),
+    FATURAMENTO_LIQUIDO: Number(totalLiquido.toFixed(2)),
+    TICKET_MEDIO: ticketMedio,
+    ...(totalBruto > 0 || rows.some((r) => r?.FATURAMENTO_BRUTO !== undefined)
+      ? { FATURAMENTO_BRUTO: Number(totalBruto.toFixed(2)) }
+      : {}),
+    ...(totalDescontos > 0 ? { TOTAL_DESCONTOS: Number(totalDescontos.toFixed(2)) } : {}),
+    ...(isOrcamento
+      ? {
+          TOTAL_FATURADOS: totalFaturados,
+          VALOR_FATURADOS: Number(valorFaturados.toFixed(2)),
+          TOTAL_PARCIAIS: totalParciais,
+          TOTAL_EMITIDOS: totalEmitidos,
+          VALOR_EMITIDO: Number(valorEmitido.toFixed(2)),
+        }
+      : {}),
+  };
+
+  return { consolidated, porFilial };
+}
+
+function aggregateFinanceSummaryRows(
+  rows: any[],
+  args: Record<string, any>,
+  branchScope?: ResolvedBranchScope
+) {
+  const hasCodFilial = rows.some((r) => r && r.CODFILIAL !== undefined && r.CODFILIAL !== null);
+  let valRec = 0;
+  let qtdRec = 0;
+  let valPag = 0;
+  let qtdPag = 0;
+
+  const byBranch = new Map<
+    number,
+    { receber: number; qtdReceber: number; pagar: number; qtdPagar: number }
+  >();
+
+  for (const r of rows) {
+    const tipo = String(r.TIPO || r.PAGREC || '').toUpperCase();
+    const val = Number(r.VALORABERTO ?? r.TOTAL_ABERTO ?? 0);
+    const qtd = Number(r.TOTAL_TITULOS || 0);
+    const cod = Number(r.CODFILIAL || 0);
+
+    if (tipo === 'R') {
+      valRec += val;
+      qtdRec += qtd;
+    } else if (tipo === 'P') {
+      valPag += val;
+      qtdPag += qtd;
+    }
+
+    if (hasCodFilial && cod > 0) {
+      const curr = byBranch.get(cod) || { receber: 0, qtdReceber: 0, pagar: 0, qtdPagar: 0 };
+      if (tipo === 'R') {
+        curr.receber += val;
+        curr.qtdReceber += qtd;
+      } else if (tipo === 'P') {
+        curr.pagar += val;
+        curr.qtdPagar += qtd;
+      }
+      byBranch.set(cod, curr);
+    }
+  }
+
+  const branchCodes = hasCodFilial
+    ? Array.from(
+        new Set([...getScopedBranchesForBreakdown(args, branchScope), ...Array.from(byBranch.keys())])
+      ).sort((a, b) => a - b)
+    : [];
+
+  const porFilial = branchCodes.map((cod) => {
+    const curr = byBranch.get(cod) || { receber: 0, qtdReceber: 0, pagar: 0, qtdPagar: 0 };
+    return {
+      filial: getBranchLabel(cod, branchScope),
+      aReceber: Number(curr.receber.toFixed(2)),
+      titulosReceber: curr.qtdReceber,
+      aPagar: Number(curr.pagar.toFixed(2)),
+      titulosPagar: curr.qtdPagar,
+    };
+  });
+
+  return {
+    hasReceber: rows.some((r) => String(r.TIPO || r.PAGREC || '').toUpperCase() === 'R'),
+    hasPagar: rows.some((r) => String(r.TIPO || r.PAGREC || '').toUpperCase() === 'P'),
+    valRec: Number(valRec.toFixed(2)),
+    qtdRec,
+    valPag: Number(valPag.toFixed(2)),
+    qtdPag,
+    porFilial,
+  };
+}
+
+function buildExtratoBranchBreakdown(
+  rows: any[],
+  args: Record<string, any>,
+  branchScope?: ResolvedBranchScope
+) {
+  const hasCodFilial = rows.some((r) => r && r.CODFILIAL !== undefined && r.CODFILIAL !== null);
+  if (!hasCodFilial) return [];
+
+  const byBranch = new Map<number, { entradas: number; saidas: number }>();
+  for (const r of rows) {
+    const cod = Number(r.CODFILIAL || 0);
+    if (!cod) continue;
+    const tipoRow = String(r.TIPO || 'D').trim().toUpperCase();
+    if (tipoRow === 'T') continue;
+    const rawVal = Number(r.TOTAL_VALOR ?? r.TOTAL_RECEBIDO ?? r.VALOR ?? 0);
+    const curr = byBranch.get(cod) || { entradas: 0, saidas: 0 };
+    if (tipoRow !== 'D' || rawVal < 0) {
+      curr.saidas += Math.abs(rawVal);
+    } else {
+      curr.entradas += Math.abs(rawVal);
+    }
+    byBranch.set(cod, curr);
+  }
+
+  const branchCodes = Array.from(
+    new Set([...getScopedBranchesForBreakdown(args, branchScope), ...Array.from(byBranch.keys())])
+  ).sort((a, b) => a - b);
+
+  return branchCodes.map((cod) => {
+    const curr = byBranch.get(cod) || { entradas: 0, saidas: 0 };
+    return {
+      filial: getBranchLabel(cod, branchScope),
+      entradas: Number(curr.entradas.toFixed(2)),
+      saidas: Number(curr.saidas.toFixed(2)),
+      saldoLiquido: Number((curr.entradas - curr.saidas).toFixed(2)),
+    };
+  });
+}
+
+function buildExtratoAccountBreakdown(
+  rows: any[],
+  branchScope?: ResolvedBranchScope
+) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const hasCaixa = rows.some((r) => r && (r.CODCAIXA !== undefined || r.NOME_CAIXA !== undefined));
+  if (!hasCaixa) return [];
+
+  const byAcc = new Map<
+    string,
+    { codFilial: number; codCaixa: string; conta: string; entradas: number; saidas: number }
+  >();
+  for (const r of rows) {
+    if (!r) continue;
+    const tipoRow = String(r.TIPO || 'D').trim().toUpperCase();
+    if (tipoRow === 'T') continue;
+    const codFilial = Number(r.CODFILIAL || 0);
+    const codCaixa = String(r.CODCAIXA || '').trim();
+    const conta = String(r.NOME_CAIXA || (codCaixa ? `Conta ${codCaixa}` : 'Conta não identificada')).trim();
+    const key = `${codFilial}|${codCaixa}|${conta}`;
+    const rawVal = Number(r.TOTAL_VALOR ?? r.TOTAL_RECEBIDO ?? r.VALOR ?? 0);
+    const curr = byAcc.get(key) || { codFilial, codCaixa, conta, entradas: 0, saidas: 0 };
+    if (tipoRow !== 'D' || rawVal < 0) {
+      curr.saidas += Math.abs(rawVal);
+    } else {
+      curr.entradas += Math.abs(rawVal);
+    }
+    byAcc.set(key, curr);
+  }
+
+  return Array.from(byAcc.values())
+    .sort((a, b) => {
+      if (a.codFilial !== b.codFilial) return a.codFilial - b.codFilial;
+      return b.entradas + b.saidas - (a.entradas + a.saidas);
+    })
+    .slice(0, 20)
+    .map((item) => ({
+      ...(item.codFilial > 0 ? { filial: getBranchLabel(item.codFilial, branchScope) } : {}),
+      codCaixa: item.codCaixa,
+      conta: item.conta,
+      entradas: Number(item.entradas.toFixed(2)),
+      saidas: Number(item.saidas.toFixed(2)),
+      saldoLiquido: Number((item.entradas - item.saidas).toFixed(2)),
+    }));
+}
+
 function getSystemInstruction(
   company?: CompanyDTO,
   userRole?: string,
@@ -127,7 +507,8 @@ function getSystemInstruction(
   perms?: RolePermissions,
   mode: CopilotMode = 'direta',
   canUseAdvancedMode: boolean = false,
-  schemaPrompt?: string
+  schemaPrompt?: string,
+  branchScope?: ResolvedBranchScope
 ): string {
   const companyName = company?.name || 'sua empresa';
   const codsVenda = company?.businessRules?.movimentos?.venda?.join(', ') || '2.2.03';
@@ -208,6 +589,38 @@ MODO ATIVO: CONSULTA DIRETA (RÁPIDA):
     ? 'Folha/RH, Fiscal/Sped, Contabilidade interna'
     : 'Notas de Compra/Entrada, Folha/RH, Fiscal/Sped, Contabilidade interna';
 
+  let branchInstruction = '';
+  if (branchScope && (branchScope.multiBranchEnabled || branchScope.hasUserRestriction)) {
+    const branchList = branchScope.permittedBranches
+      .map((b) => `${b.codfilial} = ${b.label}${b.cidade ? ` (${b.cidade})` : ''}`)
+      .join('; ');
+    const activeLabel =
+      branchScope.activeFilial !== null
+        ? getBranchLabel(branchScope.activeFilial, branchScope)
+        : 'Todas as filiais permitidas';
+
+    const overrideRule =
+      branchScope.permittedBranches.length > 1
+        ? `
+- **Filtro explícito na pergunta (sobrepõe o seletor do app):**
+  * Se o usuário estiver em "Todas as filiais", mas especificar UMA filial na pergunta (ex.: "quanto faturamos hoje na K2 HYPE STORE?" ou "na filial 1"), envie \`codFilial\` correspondente e \`agruparPorFilial=false\`.
+  * Se o usuário estiver filtrado em 1 filial, mas pedir explicitamente outra filial autorizada (ex.: "e na TESTE?") ou uma comparação geral ("compare as filiais"), envie o \`codFilial\` pedido ou \`escopoFilial='todas'\` com \`agruparPorFilial=true\`.
+  * NUNCA envie \`escopoFilial='todas'\` por iniciativa própria quando o usuário não mencionou "todas as filiais", "consolidado" ou outra filial (mesmo ao repetir uma consulta após erro).
+- **Modo consolidado (Todas as filiais):** em perguntas gerais sobre vendas, faturamento, orçamentos, contas ou caixa (quando o usuário NÃO restringiu a uma filial), use \`agruparPorFilial=true\` e entregue o **total consolidado + quebra rápida por filial** (usando os nomes/apelidos oficiais acima).`
+        : '';
+
+    const restrictionRule = branchScope.hasUserRestriction
+      ? `\n- **RESTRIÇÃO DE ACESSO A FILIAIS:** este usuário tem acesso EXCLUSIVO às filiais listadas acima. Se ele perguntar sobre qualquer outra filial não autorizada, informe educadamente que sua permissão contempla apenas ${branchScope.permittedBranches.map((b) => b.label).join(', ')}. É TERMINANTEMENTE PROIBIDO citar qualquer valor em R$, percentual, quantidade ou estimativa (nem mesmo "R$ 0,00") para a(s) filial(is) autorizada(s) sem antes executar uma ferramenta de consulta neste turno! Se o usuário pedir comparação envolvendo uma filial não autorizada, recuse a filial proibida e (a) chame a ferramenta de consulta exclusivamente para a(s) filial(is) autorizada(s) para trazer números reais, OU (b) informe apenas a restrição e ofereça consultar a(s) filial(is) autorizada(s) SEM mencionar nenhum número.`
+      : '';
+
+    branchInstruction = `
+CONTEXTO DE FILIAIS E ESCOPO ATIVO:
+- Filiais autorizadas (nomes/apelidos oficiais): [${branchList}].
+- Escopo selecionado atualmente no aplicativo: **${activeLabel}**.${overrideRule}${restrictionRule}
+- **Linguagem natural:** jamais exiba códigos internos como "CODFILIAL" ou "codFilial = 1" na resposta — refira-se às unidades sempre pelo nome/apelido oficial (ex.: "${branchScope.permittedBranches[0]?.label || 'Filial 1'}").
+`;
+  }
+
   return `
 Você é o **Voron**, a inteligência executiva integrada em tempo real ao sistema da empresa ${companyName}.
 Sua missão é responder perguntas com precisão e objetividade sobre vendas, orçamentos, financeiro, extratos de caixa, clientes, produtos e estoque.
@@ -225,10 +638,10 @@ Regras de Negócio e Contexto da Empresa:
 3. CLIENTES: Use "consultar_clientes_erp" para localizar clientes (nome, fantasia, CPF/CNPJ, cidade, telefone) e "consultar_historico_cliente" para o raio-X completo de compras e pendências de um cliente específico.
 4. PRODUTOS E ESTOQUE: Use "consultar_itens" para consultar preços e saldos de produtos específicos por nome, código ou código de barras. Use "consultar_posicao_estoque" para visão geral de estoque, itens zerados, negativos, críticos ou valorização.
 ${caixaInstruction}
-6. CONTAS A PAGAR E RECEBER: Títulos pendentes/em aberto (tipos: [${tiposDoc}], módulo: ${moduloFin}) via "consultar_fluxo_financeiro".
+6. CONTAS A PAGAR E RECEBER: Títulos pendentes/em aberto (tipos: [${tiposDoc}], módulo: ${moduloFin}) via "consultar_fluxo_financeiro". Quando o usuário perguntar "quanto temos a receber/pagar em aberto (no total / hoje / atualmente)", OMITA dataInicio e dataFim para retornar o saldo total acumulado em aberto (informando claramente que é o total geral em aberto); preencha dataInicio/dataFim com a data de hoje APENAS quando ele perguntar especificamente sobre títulos "que vencem hoje" / "vencimentos de hoje" (informando "com vencimento hoje").
 7. VENDEDORES: Quando perguntarem vendas de um vendedor pelo nome, use primeiro "consultar_vendedores_erp" para descobrir o CODVEN e depois consulte as vendas filtrando por vendedorId.${autoCadastroRule}
 - A data atual local do sistema (hoje) é ${getLocalDateString(company)}.
-${roleRestriction}
+${branchInstruction}${roleRestriction}
 ${modeInstruction}
 
 Limites Rígidos de Escopo e Proteção de Domínio (MANDATÓRIO):
@@ -270,7 +683,8 @@ function buildToolsConfig(
   company?: CompanyDTO,
   userRole?: string,
   perms?: RolePermissions,
-  mode: CopilotMode = 'direta'
+  mode: CopilotMode = 'direta',
+  branchScope?: ResolvedBranchScope
 ) {
   const isVendedor = userRole === 'vendedor' || perms?.copilot_escopo === 'individual';
   const canSeeReceber = perms?.ver_financeiro_receber !== false;
@@ -500,8 +914,16 @@ function buildToolsConfig(
             type: Type.STRING,
             description: "'RECEBER' (ou 'R'), 'PAGAR' (ou 'P') ou 'TODOS'.",
           },
-          dataInicio: { type: Type.STRING, description: 'Data inicial de vencimento YYYY-MM-DD.' },
-          dataFim: { type: Type.STRING, description: 'Data final de vencimento YYYY-MM-DD.' },
+          dataInicio: {
+            type: Type.STRING,
+            description:
+              'Data inicial de vencimento YYYY-MM-DD (OMITA para consultar o total geral acumulado em aberto sem restringir vencimento; preencha apenas quando o usuário pedir vencimentos de um dia ou período específico, como "vence hoje" ou "deste mês").',
+          },
+          dataFim: {
+            type: Type.STRING,
+            description:
+              'Data final de vencimento YYYY-MM-DD (OMITA para consultar o total geral acumulado em aberto sem restringir vencimento; preencha apenas quando o usuário pedir vencimentos de um dia ou período específico, como "vence hoje" ou "deste mês").',
+          },
           apenasPendentes: { type: Type.BOOLEAN, description: 'Se true, apenas títulos em aberto (padrão true).' },
           consolidado: {
             type: Type.BOOLEAN,
@@ -591,6 +1013,42 @@ function buildToolsConfig(
         properties: {},
       },
     });
+  }
+
+  // Expõe parâmetros de filial nas tools apenas quando multi-filial ativo e usuário tem 2+ filiais permitidas
+  const canChooseBranchInTools = Boolean(
+    branchScope && branchScope.multiBranchEnabled && branchScope.permittedBranches.length > 1
+  );
+  if (canChooseBranchInTools && branchScope) {
+    const branchDesc = branchScope.permittedBranches
+      .map((b) => `${b.codfilial} (${b.label})`)
+      .join(', ');
+    const toolsWithGrouping = new Set([
+      'consultar_resumo_vendas',
+      'consultar_fluxo_financeiro',
+      'consultar_extratos_formas_pagamento',
+    ]);
+    for (const decl of declarations) {
+      if (!BRANCH_SCOPED_TOOLS.has(decl.name) || decl.name === 'consultar_vendedores_erp') continue;
+      if (!decl.parameters) decl.parameters = { type: Type.OBJECT, properties: {} };
+      if (!decl.parameters.properties) decl.parameters.properties = {};
+      decl.parameters.properties.codFilial = {
+        type: Type.INTEGER,
+        description: `Opcional: filtra uma única filial específica quando o usuário citar na pergunta (opções: ${branchDesc}).`,
+      };
+      decl.parameters.properties.escopoFilial = {
+        type: Type.STRING,
+        description:
+          "Opcional: informe 'todas' quando o usuário estiver filtrado em uma filial mas pedir explicitamente consolidado ou comparação entre todas as filiais.",
+      };
+      if (toolsWithGrouping.has(decl.name)) {
+        decl.parameters.properties.agruparPorFilial = {
+          type: Type.BOOLEAN,
+          description:
+            'Quando true em consultas consolidadas (Todas as filiais), retorna também o detalhamento por filial. Use false quando filtrar apenas 1 filial.',
+        };
+      }
+    }
   }
 
   return [{ functionDeclarations: declarations }];
@@ -1351,7 +1809,8 @@ function enrichAdvancedBlocks(
 
 function buildAnalyticalCriteriaFooter(
   audit: AnalyticalAuditState,
-  company?: CompanyDTO
+  company?: CompanyDTO,
+  branchNameMap?: Map<number, string>
 ): ChatContentBlock | null {
   if (audit.queriesCount <= 0) return null;
 
@@ -1380,7 +1839,10 @@ function buildAnalyticalCriteriaFooter(
     baseParts.push(audit.baseSummary);
   }
   if (audit.filialFilter) {
-    baseParts.push(`Filial ${audit.filialFilter}`);
+    const cod = Number(audit.filialFilter);
+    const label =
+      Number.isInteger(cod) && cod > 0 ? branchNameMap?.get(cod) : undefined;
+    baseParts.push(label || `Filial ${audit.filialFilter}`);
   }
   if (audit.vendedorFilter) {
     baseParts.push(`Vendedor ${audit.vendedorFilter}`);
@@ -1553,7 +2015,11 @@ export function describeRichBlocksForModel(blocks: ChatContentBlock[]): string |
   return `${descriptions.join(' + ')} já exibido(s) automaticamente na interface abaixo da sua resposta. NÃO repita esses itens ou métricas em bullets/listas no texto; entregue apenas a conclusão direta e o insight principal em 1 a 2 linhas curtas.`;
 }
 
-function mapProductRows(rows: any[], itensConfig: ItensConfig): ItemProdutoDTO[] {
+function mapProductRows(
+  rows: any[],
+  itensConfig: ItensConfig,
+  branchScope?: ResolvedBranchScope
+): ItemProdutoDTO[] {
   return rows.slice(0, 8).map((row) => {
     const preco1 = Number(row.PRECO1 || 0);
     const preco2 = Number(row.PRECO2 || 0);
@@ -1561,6 +2027,15 @@ function mapProductRows(rows: any[], itensConfig: ItensConfig): ItemProdutoDTO[]
     const saldoFiscal = Number(row.SALDO_FISCAL ?? row.SALDOFISICO2 ?? 0);
     const preco = itensConfig.tabelaPreco === 'PRECO2' ? preco2 : preco1;
     const saldo = itensConfig.exibirSaldoFisico !== false ? saldoFisico : saldoFiscal;
+    const saldosPorFilial =
+      Array.isArray(row.SALDOS_FILIAIS) && row.SALDOS_FILIAIS.length > 0
+        ? row.SALDOS_FILIAIS.map((sf: any) => ({
+            codfilial: Number(sf.CODFILIAL ?? sf.codfilial ?? 0),
+            nomeFilial: getBranchLabel(Number(sf.CODFILIAL ?? sf.codfilial ?? 0), branchScope),
+            saldoFisico: Number(sf.SALDO_FISICO ?? sf.saldoFisico ?? 0),
+            saldoFiscal: Number(sf.SALDO_FISCAL ?? sf.saldoFiscal ?? 0),
+          }))
+        : undefined;
 
     return {
       codigo: String(row.CODIGO || row.CODPRD || '').trim(),
@@ -1573,6 +2048,7 @@ function mapProductRows(rows: any[], itensConfig: ItensConfig): ItemProdutoDTO[]
       saldoFisico,
       saldoFiscal,
       codigoBarras: row.CODIGO_BARRAS ? String(row.CODIGO_BARRAS).trim() : null,
+      ...(saldosPorFilial ? { saldosPorFilial } : {}),
     };
   });
 }
@@ -1594,7 +2070,8 @@ function buildRichBlocksFromTool(
   toolName: string,
   args: Record<string, any>,
   queryData: any,
-  company?: CompanyDTO
+  company?: CompanyDTO,
+  branchScope?: ResolvedBranchScope
 ): ChatContentBlock[] {
   const itensConfig: ItensConfig = company?.businessRules?.itens || {
     tabelaPreco: 'PRECO1',
@@ -1622,7 +2099,7 @@ function buildRichBlocksFromTool(
       {
         type: 'product_list',
         title: `Produtos encontrados (${queryData.length})`,
-        items: mapProductRows(queryData, itensConfig),
+        items: mapProductRows(queryData, itensConfig, branchScope),
         itensConfig,
       },
     ];
@@ -1967,9 +2444,22 @@ function buildRichBlocksFromTool(
   }
 
   if (toolName === 'consultar_resumo_vendas') {
-    const row = queryData[0];
-    if (!row) return [];
     const isOrcamento = String(args.tipoOperacao || '').toLowerCase().includes('orcamento');
+    const { consolidated: row, porFilial } = aggregateSalesSummaryRows(
+      queryData,
+      isOrcamento,
+      args,
+      branchScope
+    );
+    if (!row) return [];
+    const branchMetrics =
+      porFilial.length > 1
+        ? porFilial.map((b: any) => ({
+            label: String(b.filial),
+            value: Number(isOrcamento ? b.valorEmAberto : b.faturamentoLiquido),
+            isCurrency: true,
+          }))
+        : [];
     if (isOrcamento) {
       return [
         {
@@ -1982,9 +2472,11 @@ function buildRichBlocksFromTool(
             { label: 'Em aberto', value: Number(row.TOTAL_VENDAS || 0) },
             { label: 'Faturados', value: Number(row.TOTAL_FATURADOS || 0) },
             { label: 'Valor faturado', value: Number(row.VALOR_FATURADOS || 0), isCurrency: true },
-            ...(row.TOTAL_EMITIDOS !== undefined
-              ? [{ label: 'Emitidos', value: Number(row.TOTAL_EMITIDOS || 0) }]
-              : []),
+            ...(branchMetrics.length > 0
+              ? branchMetrics
+              : row.TOTAL_EMITIDOS !== undefined
+                ? [{ label: 'Emitidos', value: Number(row.TOTAL_EMITIDOS || 0) }]
+                : []),
           ],
         },
       ];
@@ -1999,12 +2491,16 @@ function buildRichBlocksFromTool(
         secondaryMetrics: [
           { label: 'Vendas', value: Number(row.TOTAL_VENDAS || 0) },
           { label: 'Ticket médio', value: Number(row.TICKET_MEDIO || 0), isCurrency: true },
-          ...(row.FATURAMENTO_BRUTO !== undefined
-            ? [{ label: 'Valor bruto', value: Number(row.FATURAMENTO_BRUTO || 0), isCurrency: true }]
-            : []),
-          ...(Number(row.TOTAL_DESCONTOS || 0) > 0
-            ? [{ label: 'Descontos', value: Number(row.TOTAL_DESCONTOS || 0), isCurrency: true }]
-            : []),
+          ...(branchMetrics.length > 0
+            ? branchMetrics
+            : [
+                ...(row.FATURAMENTO_BRUTO !== undefined
+                  ? [{ label: 'Valor bruto', value: Number(row.FATURAMENTO_BRUTO || 0), isCurrency: true }]
+                  : []),
+                ...(Number(row.TOTAL_DESCONTOS || 0) > 0
+                  ? [{ label: 'Descontos', value: Number(row.TOTAL_DESCONTOS || 0), isCurrency: true }]
+                  : []),
+              ]),
         ],
       },
     ];
@@ -2013,10 +2509,7 @@ function buildRichBlocksFromTool(
   if (toolName === 'consultar_fluxo_financeiro') {
     const first = queryData[0];
     if (first && first.TOTAL_TITULOS !== undefined) {
-      const receber = queryData.find((r) => String(r.TIPO || r.PAGREC).toUpperCase() === 'R');
-      const pagar = queryData.find((r) => String(r.TIPO || r.PAGREC).toUpperCase() === 'P');
-      const valRec = Number(receber?.VALORABERTO ?? receber?.TOTAL_ABERTO ?? 0);
-      const valPag = Number(pagar?.VALORABERTO ?? pagar?.TOTAL_ABERTO ?? 0);
+      const agg = aggregateFinanceSummaryRows(queryData, args, branchScope);
       return [
         {
           type: 'chart_bar',
@@ -2024,8 +2517,8 @@ function buildRichBlocksFromTool(
           subtitle: 'Comparativo a receber vs. a pagar',
           valueFormat: 'currency',
           items: [
-            ...(receber ? [{ label: 'A Receber', value: valRec, hint: `${Number(receber.TOTAL_TITULOS || 0)} títulos` }] : []),
-            ...(pagar ? [{ label: 'A Pagar', value: valPag, hint: `${Number(pagar.TOTAL_TITULOS || 0)} títulos` }] : []),
+            ...(agg.hasReceber ? [{ label: 'A Receber', value: agg.valRec, hint: `${agg.qtdRec} títulos` }] : []),
+            ...(agg.hasPagar ? [{ label: 'A Pagar', value: agg.valPag, hint: `${agg.qtdPag} títulos` }] : []),
           ],
         },
       ];
@@ -2354,7 +2847,8 @@ export async function askCopilotStream(
   userRole?: string,
   vendedorId?: string,
   onEvent?: StreamEventCallback,
-  mode: CopilotMode = 'direta'
+  mode: CopilotMode = 'direta',
+  branchScope?: ResolvedBranchScope
 ): Promise<CopilotResponse> {
   const emit = (ev: ChatStreamEvent) => {
     try {
@@ -2373,8 +2867,11 @@ export async function askCopilotStream(
   const effectiveMode: CopilotMode =
     mode === 'avancada' && canUseAdvancedMode ? 'avancada' : 'direta';
 
+  const branchCacheKeyPart = branchScope
+    ? `f=${branchScope.activeFilial ?? 'all'}|q=${(branchScope.queryFiliais || []).join(',')}|p=${branchScope.permittedBranches.map((b) => b.codfilial).join(',')}`
+    : 'f=all';
   const cacheKey = normalizeQuery(
-    `${companyId}:${userRole || 'diretor'}:${vendedorId || ''}:${effectiveMode}`,
+    `${companyId}:${userRole || 'diretor'}:${vendedorId || ''}:${effectiveMode}:${branchCacheKeyPart}`,
     userMessage
   );
 
@@ -2470,7 +2967,20 @@ export async function askCopilotStream(
 
   const schemaContext: SchemaContextResult | undefined =
     effectiveMode === 'avancada'
-      ? buildSchemaContextForRole(company, perms, userRole)
+      ? buildSchemaContextForRole(
+          company,
+          perms,
+          userRole,
+          branchScope
+            ? {
+                multiBranchEnabled: branchScope.multiBranchEnabled,
+                permittedBranches: branchScope.permittedBranches,
+                activeFilial: branchScope.activeFilial,
+                hasUserRestriction: branchScope.hasUserRestriction,
+                hasInactiveConfigured: branchScope.hasInactiveConfigured,
+              }
+            : undefined
+        )
       : undefined;
   const systemInstruction = getSystemInstruction(
     company,
@@ -2479,9 +2989,10 @@ export async function askCopilotStream(
     perms,
     effectiveMode,
     canUseAdvancedMode,
-    schemaContext?.schemaPrompt
+    schemaContext?.schemaPrompt,
+    branchScope
   );
-  const toolsConfig = buildToolsConfig(company, userRole, perms, effectiveMode);
+  const toolsConfig = buildToolsConfig(company, userRole, perms, effectiveMode, branchScope);
 
   for (const model of candidateModels) {
     let emittedAnyDelta = false;
@@ -2520,6 +3031,8 @@ export async function askCopilotStream(
       const MAX_TOOL_TURNS = effectiveMode === 'avancada' ? 6 : 4;
       const queryTimeoutMs = effectiveMode === 'avancada' ? 15000 : 10000;
       let finalText = '';
+      let retriedZeroToolHallucination = false;
+      let skipCacheForFallback = false;
 
       for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
         const isLastAllowedTurn = turn === MAX_TOOL_TURNS - 1;
@@ -2557,6 +3070,42 @@ export async function askCopilotStream(
 
         // Sem chamadas de ferramentas: emite texto bufferizado (se ainda não emitido) e finaliza
         if (functionCalls.length === 0) {
+          const hasUngroundedCurrency =
+            toolsUsed.length === 0 &&
+            recentHistory.length === 0 &&
+            /R\$\s*[\d.,]+/.test(turnText) &&
+            !/R\$\s*[\d.,]+/.test(userMessage);
+
+          if (hasUngroundedCurrency && !retriedZeroToolHallucination && !isLastAllowedTurn) {
+            retriedZeroToolHallucination = true;
+            console.warn(
+              `[Guard] Bloqueada resposta sem ferramentas contendo valores em R$ (modelo=${model}) — forçando consulta real ou recusa sem números.`
+            );
+            currentContents.push({
+              role: 'user',
+              parts: [
+                {
+                  text: '[AVISO INTERNO DO SISTEMA]: Você mencionou valores monetários (R$) sem executar NENHUMA ferramenta de consulta no sistema. É terminantemente proibido citar qualquer valor em R$, percentual ou quantidade sem consultar os dados reais primeiro. Execute agora a(s) ferramenta(s) permitida(s) apenas para o escopo autorizado pelo usuário, OU responda informando apenas a restrição/limitação sem mencionar NENHUM número.',
+                },
+              ],
+            });
+            continue;
+          }
+
+          if (hasUngroundedCurrency) {
+            skipCacheForFallback = true;
+            console.warn(
+              `[Guard] Resposta sem ferramentas persistiu com valores em R$ — substituindo por fallback seguro sem números.`
+            );
+            if (branchScope?.hasUserRestriction && branchScope.permittedBranches.length > 0) {
+              const permittedLabels = branchScope.permittedBranches.map((b) => b.label).join(', ');
+              turnText = `Sua permissão de acesso contempla exclusivamente ${permittedLabels}, por isso não é possível exibir dados ou comparativos de outras filiais. Posso consultar os dados reais (como faturamento e estoque) apenas de ${permittedLabels} — basta confirmar ou perguntar diretamente para essa unidade.`;
+            } else {
+              turnText =
+                'Não foi possível consultar esses valores no sistema neste momento. Por favor, reformule sua pergunta especificando o período ou os indicadores desejados.';
+            }
+          }
+
           finalText = turnText;
           if (!isLastAllowedTurn && turnText) {
             emittedAnyDelta = true;
@@ -2753,6 +3302,23 @@ export async function askCopilotStream(
             args.tabelaPreco = itensCfg?.tabelaPreco === 'PRECO2' ? 'PRECO2' : 'PRECO1';
           }
 
+          // Aplica escopo e validação de segurança de filiais antes de consultar o agente local
+          const branchGuard = applyBranchScopeToToolArgs(toolName, args, branchScope);
+          if (branchGuard.forbidden) {
+            toolResultsParts.push({
+              functionResponse: {
+                name: toolName,
+                id: call.id,
+                response: {
+                  error:
+                    branchGuard.error ||
+                    'Você não possui permissão para consultar dados desta filial.',
+                },
+              },
+            });
+            continue;
+          }
+
           // Blindagem estrita do SQL livre (exclusivo do modo Análise Avançada + whitelist RBAC)
           if (toolName === 'executar_consulta_leitura_segura') {
             if (effectiveMode !== 'avancada' || !schemaContext) {
@@ -2775,6 +3341,11 @@ export async function askCopilotStream(
               requireEntradasOnlyOnExtrato: schemaContext.requireEntradasOnlyOnExtrato,
               allowCostColumns: schemaContext.allowCostColumns,
               allowPurchaseMovements: schemaContext.allowPurchaseMovements,
+              allowedCodFiliais: schemaContext.allowedCodFiliais,
+              enforceBranchFilter: schemaContext.enforceBranchFilter,
+              activeFilial: schemaContext.activeFilial,
+              ignorarPrevisoes: schemaContext.ignorarPrevisoes,
+              tiposDocumentoFinanceiro: schemaContext.tiposDocumentoFinanceiro,
               maxRows: 30,
               maxAllowedRows: 50,
             });
@@ -2828,6 +3399,9 @@ export async function askCopilotStream(
               if (!analyticalAudit.caixaFilter && typeof args.codCaixa === 'string' && args.codCaixa.trim()) {
                 analyticalAudit.caixaFilter = args.codCaixa.trim();
               }
+              if (!analyticalAudit.filialFilter && branchGuard.singleFilial) {
+                analyticalAudit.filialFilter = String(branchGuard.singleFilial);
+              }
 
               if (toolName === 'executar_consulta_leitura_segura') {
                 const executedSqlUpper = String(args.sql || '').toUpperCase();
@@ -2843,9 +3417,18 @@ export async function askCopilotStream(
                   if (sqlPeriod.end) analyticalAudit.periodEnd = sqlPeriod.end;
                   if (sqlPeriod.relativeDays) analyticalAudit.relativeDays = sqlPeriod.relativeDays;
                 }
-                const filialMatch = /\bCODFILIAL\s*=\s*'?(\d+)'?/.exec(executedSqlUpper);
-                if (filialMatch && !analyticalAudit.filialFilter) {
-                  analyticalAudit.filialFilter = filialMatch[1];
+                const hasMultiBranchSql =
+                  /\bGROUP\s+BY\b[\s\S]*\bCODFILIAL\b/.test(executedSqlUpper) ||
+                  /\b(?:IIF|CASE)\b[\s\S]{0,60}\bCODFILIAL\b/.test(executedSqlUpper);
+                if (!hasMultiBranchSql && !analyticalAudit.filialFilter) {
+                  const whereSlice =
+                    executedSqlUpper
+                      .split(/\bWHERE\b/i)[1]
+                      ?.split(/\b(?:GROUP\s+BY|ORDER\s+BY|HAVING)\b/i)[0] || '';
+                  const filialMatch = /\bCODFILIAL\s*=\s*'?(\d+)'?/.exec(whereSlice);
+                  if (filialMatch) {
+                    analyticalAudit.filialFilter = filialMatch[1];
+                  }
                 }
                 if (refTables.includes('TMOV') || refTables.includes('TMOVITENS')) {
                   const hasQuoteMarkers = /'2\.1\.|STATUSPEDIDO/.test(executedSqlUpper);
@@ -2888,7 +3471,7 @@ export async function askCopilotStream(
                 if (/\bETAXACARTAO\b/.test(executedSqlUpper)) {
                   analyticalAudit.usedCardFees = true;
                 }
-                if (/\bCLASSIFICACAO\b/.test(executedSqlUpper)) {
+                if (/\bCLASSIFICACAO\b/.test(executedSqlUpper) || /\bCODTDO\s+(?:IN\s*\(|<>|!=)/.test(executedSqlUpper)) {
                   analyticalAudit.usedFlanOfficialFilters = true;
                 }
                 if (/\bPAGREC\s*=\s*'R'/.test(executedSqlUpper) && !/\bPAGREC\s*=\s*'P'/.test(executedSqlUpper)) {
@@ -3021,6 +3604,13 @@ export async function askCopilotStream(
                   normalizedRow.DESCRICAO_STATUS_PEDIDO = saleStatusLabels[stCode] || 'Faturado';
                   delete normalizedRow.STATUSPEDIDO;
                 }
+                if (
+                  branchScope?.multiBranchEnabled &&
+                  row.CODFILIAL !== undefined &&
+                  row.CODFILIAL !== null
+                ) {
+                  normalizedRow.FILIAL = getBranchLabel(Number(row.CODFILIAL), branchScope);
+                }
                 return normalizedRow;
               });
 
@@ -3056,7 +3646,7 @@ export async function askCopilotStream(
               if (!tableData) {
                 tableData = queryData.slice(0, maxTableRows);
               }
-              const blocks = buildRichBlocksFromTool(toolName, args, queryData, company);
+              const blocks = buildRichBlocksFromTool(toolName, args, queryData, company, branchScope);
               const preparedBlocks =
                 effectiveMode === 'avancada' ? enrichAdvancedBlocks(blocks, toolOutputs) : blocks;
 
@@ -3123,6 +3713,13 @@ export async function askCopilotStream(
                     'IMPORTANTE: totalSaidas representa apenas saídas operacionais reais (excluindo transferências internas de fechamento/depósito, informadas separadamente em totalTransferencias). JAMAIS some totalTransferencias como saída/despesa real. Quando o usuário perguntar valores de grupos específicos (ex.: Pix, Cartão, Dinheiro), informe explicitamente os subtotais exatos das modalidades correspondentes (ex.: somando PIX + API PIX ou Crédito + Débito TEF com clareza).'
                   );
                 }
+                const porFilialExtrato = buildExtratoBranchBreakdown(queryData, args, branchScope);
+                const porContaExtrato = buildExtratoAccountBreakdown(queryData, branchScope);
+                if (porContaExtrato.length > 1) {
+                  avisos.push(
+                    'Quando o usuário pedir detalhamento por conta ou banco, liste explicitamente os subtotais de cada conta em dados.porConta (separando por filial quando houver múltiplas filiais).'
+                  );
+                }
                 envelopeForModel =
                   totalFormas === 0
                     ? {
@@ -3140,6 +3737,8 @@ export async function askCopilotStream(
                         ...(avisos.length > 0 ? { aviso: avisos.join(' ') } : {}),
                         dados: {
                           ...normalized,
+                          ...(porFilialExtrato.length > 1 ? { porFilial: porFilialExtrato } : {}),
+                          ...(porContaExtrato.length > 0 ? { porConta: porContaExtrato } : {}),
                           formas: formasLimitadas,
                         },
                       };
@@ -3178,16 +3777,27 @@ export async function askCopilotStream(
                   PRECO_VENDA: Number(usePreco2 ? (row.PRECO2 ?? row.PRECO1 ?? 0) : (row.PRECO1 ?? 0)),
                   ...(showFisico ? { SALDO_FISICO: Number(row.SALDO_FISICO ?? 0) } : {}),
                   ...(showFiscal ? { SALDO_FISCAL: Number(row.SALDO_FISCAL ?? 0) } : {}),
+                  ...(Array.isArray(row.SALDOS_FILIAIS) && row.SALDOS_FILIAIS.length > 0
+                    ? {
+                        SALDOS_POR_FILIAL: row.SALDOS_FILIAIS.map((sf: any) => ({
+                          FILIAL: getBranchLabel(Number(sf.CODFILIAL ?? sf.codfilial), branchScope),
+                          ...(showFisico ? { SALDO_FISICO: Number(sf.SALDO_FISICO ?? sf.saldoFisico ?? 0) } : {}),
+                          ...(showFiscal ? { SALDO_FISCAL: Number(sf.SALDO_FISCAL ?? sf.saldoFiscal ?? 0) } : {}),
+                        })),
+                      }
+                    : {}),
                   ...(row.CODIGO_BARRAS ? { CODIGO_BARRAS: row.CODIGO_BARRAS } : {}),
                 }));
-              } else if (isResumoOrcamento && Array.isArray(queryData)) {
-                modelData = queryData.map((row: any) => {
+              } else if (toolName === 'consultar_resumo_vendas' && Array.isArray(queryData) && queryData.length > 0) {
+                const agg = aggregateSalesSummaryRows(queryData, isResumoOrcamento, args, branchScope);
+                const row = agg.consolidated || queryData[0];
+                if (isResumoOrcamento) {
                   const pipelineAberto = Number(row.TOTAL_VENDAS || 0);
                   const parciais = Number(row.TOTAL_PARCIAIS || 0);
                   const emAbertoSemAtendimento = Math.max(pipelineAberto - parciais, 0);
                   const faturados = Number(row.TOTAL_FATURADOS || 0);
                   const emitidos = Number(row.TOTAL_EMITIDOS ?? pipelineAberto + faturados);
-                  return {
+                  const consolidatedObj = {
                     ORCAMENTOS_EMITIDOS_TOTAL: emitidos,
                     VALOR_TOTAL_EMITIDO: Number(row.VALOR_EMITIDO || 0),
                     ORCAMENTOS_EM_ABERTO_TOTAL_PIPELINE: pipelineAberto,
@@ -3198,11 +3808,45 @@ export async function askCopilotStream(
                     VALOR_FATURADO: Number(row.VALOR_FATURADOS || 0),
                     TICKET_MEDIO_PIPELINE_ABERTO: Number(row.TICKET_MEDIO || 0),
                   };
-                });
+                  modelData =
+                    agg.porFilial.length > 1
+                      ? [{ CONSOLIDADO: consolidatedObj, POR_FILIAL: agg.porFilial }]
+                      : [consolidatedObj];
+                } else if (agg.porFilial.length > 1) {
+                  modelData = [{ CONSOLIDADO: row, POR_FILIAL: agg.porFilial }];
+                } else {
+                  modelData = [row];
+                }
+              } else if (
+                toolName === 'consultar_fluxo_financeiro' &&
+                args.consolidado === true &&
+                Array.isArray(queryData) &&
+                queryData.length > 0 &&
+                queryData.some((r: any) => r?.CODFILIAL !== undefined && r?.CODFILIAL !== null)
+              ) {
+                const aggFin = aggregateFinanceSummaryRows(queryData, args, branchScope);
+                modelData = [
+                  {
+                    CONSOLIDADO: {
+                      ...(aggFin.hasReceber ? { A_RECEBER: aggFin.valRec, TITULOS_RECEBER: aggFin.qtdRec } : {}),
+                      ...(aggFin.hasPagar ? { A_PAGAR: aggFin.valPag, TITULOS_PAGAR: aggFin.qtdPag } : {}),
+                    },
+                    POR_FILIAL: aggFin.porFilial,
+                  },
+                ];
               }
 
               envelopeForModel = formatToolOutputForModel(modelData, maxAiRows);
-              if (isResumoOrcamento && Array.isArray(queryData) && queryData.length > 0) {
+              if (
+                toolName === 'consultar_itens' &&
+                Array.isArray(modelData) &&
+                modelData.some(
+                  (r: any) => Array.isArray(r?.SALDOS_POR_FILIAL) && r.SALDOS_POR_FILIAL.length > 1
+                )
+              ) {
+                envelopeForModel.aviso =
+                  'O produto possui estoque distribuído por filial em SALDOS_POR_FILIAL. Informe na resposta o saldo total e a quantidade disponível em cada filial usando os nomes oficiais.';
+              } else if (isResumoOrcamento && Array.isArray(queryData) && queryData.length > 0) {
                 envelopeForModel.aviso =
                   'Use exatamente os valores pré-calculados acima: ORCAMENTOS_EM_ABERTO_TOTAL_PIPELINE já soma em aberto puros + parciais; ORCAMENTOS_FATURADOS são os convertidos; ORCAMENTOS_EMITIDOS_TOTAL é o total do período. JAMAIS some faturados com parciais.';
               } else if (
@@ -3318,7 +3962,7 @@ export async function askCopilotStream(
       // No modo Avançada: 1 card principal limpo (com % por item sobre o total real) + rodapé de critérios fundido
       const criteriaBlock =
         effectiveMode === 'avancada'
-          ? buildAnalyticalCriteriaFooter(analyticalAudit, company)
+          ? buildAnalyticalCriteriaFooter(analyticalAudit, company, branchScope?.branchNameMap)
           : null;
       const primaryBlocks =
         effectiveMode === 'avancada'
@@ -3350,7 +3994,7 @@ export async function askCopilotStream(
         toolsUsed,
       };
 
-      if (isInitialQuestion) {
+      if (isInitialQuestion && !skipCacheForFallback) {
         saveToCache(cacheKey, finalResult);
       }
 
@@ -3415,7 +4059,17 @@ export async function askCopilot(
   history?: ChatHistoryItem[],
   userRole?: string,
   vendedorId?: string,
-  mode: CopilotMode = 'direta'
+  mode: CopilotMode = 'direta',
+  branchScope?: ResolvedBranchScope
 ): Promise<CopilotResponse> {
-  return askCopilotStream(userMessage, companyId, history, userRole, vendedorId, undefined, mode);
+  return askCopilotStream(
+    userMessage,
+    companyId,
+    history,
+    userRole,
+    vendedorId,
+    undefined,
+    mode,
+    branchScope
+  );
 }

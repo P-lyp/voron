@@ -1,6 +1,8 @@
 import React from 'react';
-import { ArrowUp, ArrowDown, CheckCircle2, ChevronRight, Target } from 'lucide-react';
-import { DashboardPeriod } from '@ai-db/shared';
+import { ArrowUp, ArrowDown, CheckCircle2, ChevronRight, Target, TrendingUp } from 'lucide-react';
+import { DashboardBranchBreakdownItemDTO, DashboardPeriod } from '@ai-db/shared';
+import { formatCurrency } from '../../utils/formatters.js';
+import { getBranchColor } from '../../utils/branchColors.js';
 
 export interface CardFaturamentoProps {
   revenue: number;
@@ -14,6 +16,8 @@ export interface CardFaturamentoProps {
   isPeriodLoading?: boolean;
   dailyGoal?: number;
   dailyGoalEnabled?: boolean;
+  branchBreakdown?: DashboardBranchBreakdownItemDTO[];
+  branchColorMap?: Map<number, string>;
   onClick?: () => void;
 }
 
@@ -29,6 +33,8 @@ export const CardFaturamento: React.FC<CardFaturamentoProps> = ({
   isPeriodLoading = false,
   dailyGoal,
   dailyGoalEnabled = true,
+  branchBreakdown,
+  branchColorMap,
   onClick,
 }) => {
   const handleClick = () => {
@@ -79,7 +85,7 @@ export const CardFaturamento: React.FC<CardFaturamentoProps> = ({
             }
           : undefined
       }
-      className={`w-full bg-gradient-to-b from-[#ffffff] to-[#f7f9f6] border border-emerald-900/10 rounded-2xl p-5 shadow-sm relative overflow-hidden transition-all group ${
+      className={`w-full bg-gradient-to-b from-[#f3fbf6] to-[#ffffff] border border-emerald-900/15 rounded-2xl p-5 shadow-sm relative overflow-hidden transition-all group ${
         onClick
           ? 'cursor-pointer hover:border-emerald-900/25 active:scale-[0.99] select-none'
           : ''
@@ -91,9 +97,9 @@ export const CardFaturamento: React.FC<CardFaturamentoProps> = ({
       <div className="absolute -right-8 -top-8 w-32 h-32 bg-emerald-500/5 rounded-full blur-2xl pointer-events-none" />
 
       <div className="flex items-center justify-between mb-3 gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="w-1.5 h-3.5 bg-emerald-700 rounded-full shrink-0" />
-          <span className="text-[11px] uppercase font-bold tracking-wider text-[#40584c] truncate">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <TrendingUp className="w-3.5 h-3.5 text-emerald-700 stroke-[2.2] shrink-0" />
+          <span className="text-[11px] uppercase font-bold tracking-wider text-[#284739] truncate">
             Faturamento Total
           </span>
         </div>
@@ -147,6 +153,77 @@ export const CardFaturamento: React.FC<CardFaturamentoProps> = ({
           </div>
         )}
       </div>
+
+      {/* Sub-leitura editorial informativa por filial (não clicável, contraste secundário) */}
+      {branchBreakdown && branchBreakdown.length > 1 && (
+        <div
+          className={`transition-opacity duration-150 ${
+            isPeriodLoading ? 'opacity-40' : 'opacity-100'
+          } ${revenue > 0 ? 'mt-3 mb-1' : 'mt-2.5 pt-2.5 mb-1 border-t border-emerald-900/5'}`}
+        >
+          {revenue > 0 && (
+            <div className="w-full h-1 rounded-full bg-stone-100 overflow-hidden flex mb-2.5">
+              {branchBreakdown.map((item, idx) => {
+                if (item.revenue <= 0) return null;
+                const widthPct = Math.max(2, (item.revenue / revenue) * 100);
+                return (
+                  <div
+                    key={item.codfilial}
+                    className="h-full first:rounded-l-full last:rounded-r-full transition-all duration-500"
+                    style={{
+                      width: `${widthPct}%`,
+                      backgroundColor: getBranchColor(item.codfilial, branchColorMap),
+                      marginLeft: idx > 0 ? '1px' : '0',
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-y-2">
+            {branchBreakdown.map((item, idx) => {
+              const dotColor = getBranchColor(item.codfilial, branchColorMap);
+              const isZero = item.revenue === 0;
+              const isSecondCol = idx % 2 === 1;
+              return (
+                <div
+                  key={item.codfilial}
+                  className={`min-w-0 flex flex-col gap-0.5 ${
+                    isSecondCol ? 'border-l border-stone-200/70 pl-3' : 'pr-3'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${isZero ? 'opacity-40' : ''}`}
+                      style={{ backgroundColor: dotColor }}
+                    />
+                    <span
+                      className={`text-[10px] font-medium truncate leading-tight ${
+                        isZero ? 'text-stone-400' : 'text-stone-500'
+                      }`}
+                    >
+                      {item.nomeFilial}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 min-w-0">
+                    <span
+                      className={`text-[12px] sm:text-[13px] font-mono tabular-nums leading-tight truncate ${
+                        isZero ? 'font-medium text-stone-400' : 'font-semibold text-[#3a5247]'
+                      }`}
+                    >
+                      {formatCurrency(item.revenue, isPrivacyMode)}
+                    </span>
+                    <span className="text-[10px] font-normal text-stone-400 tabular-nums shrink-0">
+                      {item.percent}%
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Termômetro Visual da Meta de Vendas (Apple HIG & Google Material Design 3) */}
       {hasDailyGoal && (

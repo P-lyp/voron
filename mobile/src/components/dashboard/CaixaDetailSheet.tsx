@@ -10,12 +10,14 @@ import {
   Loader2,
 } from 'lucide-react';
 import {
+  BranchOptionDTO,
   DashboardPeriod,
   DashboardDetailsResponseDTO,
 } from '@ai-db/shared';
 import { fetchDashboardDetails } from '../../services/api.js';
 import { formatCurrency, formatDate } from '../../utils/formatters.js';
 import { useSwipeDownToClose } from '../../utils/useSwipeDownToClose.js';
+import { getBranchColor } from '../../utils/branchColors.js';
 
 type CaixaFlowFilter = 'TODOS' | 'ENTRADAS' | 'SAIDAS';
 
@@ -31,6 +33,11 @@ interface CaixaDetailSheetProps {
   periodLabel: string;
   isPrivacyMode: boolean;
   companyId?: string;
+  codFilial?: number | null;
+  activeBranchLabel?: string | null;
+  availableFiliais?: BranchOptionDTO[];
+  canViewAllFiliais?: boolean;
+  branchColorMap?: Map<number, string>;
 }
 
 const extractTime = (dateTimeStr?: string): string | undefined => {
@@ -52,9 +59,15 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
   periodLabel,
   isPrivacyMode,
   companyId = 'empresa-piloto-001',
+  codFilial = null,
+  activeBranchLabel = null,
+  availableFiliais = [],
+  canViewAllFiliais = false,
+  branchColorMap,
 }) => {
   const [flowFilter, setFlowFilter] = useState<CaixaFlowFilter>('TODOS');
   const [selectedCodForma, setSelectedCodForma] = useState<string>(initialCodForma || 'TODAS');
+  const [drawerFilial, setDrawerFilial] = useState<number | null>(codFilial);
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [isLoading, setIsLoading] = useState(false);
@@ -75,10 +88,11 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
     if (isOpen) {
       setFlowFilter('TODOS');
       setSelectedCodForma(initialCodForma || 'TODAS');
+      setDrawerFilial(codFilial);
       setSearchTerm('');
       setError(null);
     }
-  }, [isOpen, initialCodForma]);
+  }, [isOpen, initialCodForma, codFilial]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -94,7 +108,11 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
           'recebimentos_formas',
           period,
           customStartDate,
-          customEndDate
+          customEndDate,
+          undefined,
+          undefined,
+          undefined,
+          drawerFilial
         );
         if (isMounted) {
           setData(res);
@@ -114,7 +132,7 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, period, customStartDate, customEndDate, companyId]);
+  }, [isOpen, period, customStartDate, customEndDate, companyId, drawerFilial]);
 
   useEffect(() => {
     if (isOpen) {
@@ -216,6 +234,16 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
 
   const displayCodCaixa = data?.codCaixa || propCodCaixa;
   const displayNomeCaixa = data?.nomeCaixa || propNomeCaixa;
+  const showBranchChips = availableFiliais.length > 1 && canViewAllFiliais;
+  const resolvedDrawerBranchLabel =
+    drawerFilial !== null
+      ? availableFiliais.find((b) => b.codfilial === drawerFilial)?.label ||
+        activeBranchLabel ||
+        `Filial ${drawerFilial}`
+      : showBranchChips || activeBranchLabel
+      ? 'Todas as filiais'
+      : null;
+  const showInlineBranchName = Boolean(resolvedDrawerBranchLabel && drawerFilial === null);
 
   return (
     <div
@@ -265,6 +293,12 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
                 )}
                 <span className="text-stone-300">·</span>
                 <span>{periodLabel}</span>
+                {resolvedDrawerBranchLabel && (
+                  <>
+                    <span className="text-stone-300">·</span>
+                    <span className="font-semibold text-emerald-800">{resolvedDrawerBranchLabel}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -335,6 +369,51 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 2b. Filtro rápido por filial (até 3 filiais) */}
+        {showBranchChips && (
+          <div className="px-5 pt-2.5 pb-1.5 bg-white shrink-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-stone-100">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic();
+                setDrawerFilial(null);
+              }}
+              className={`shrink-0 min-h-[44px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all active:scale-95 cursor-pointer flex items-center justify-center ${
+                drawerFilial === null
+                  ? 'bg-[#0f3928] text-white font-bold shadow-xs'
+                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200/80'
+              }`}
+            >
+              Todas
+            </button>
+            {availableFiliais.map((branch) => {
+              const isSelected = drawerFilial === branch.codfilial;
+              const dotColor = getBranchColor(branch.codfilial, branchColorMap);
+              return (
+                <button
+                  key={branch.codfilial}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    setDrawerFilial(branch.codfilial);
+                  }}
+                  className={`shrink-0 min-h-[44px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-[#0f3928] text-white font-bold shadow-xs'
+                      : 'bg-stone-100 text-stone-700 hover:bg-stone-200/80'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: isSelected ? '#6ee7b7' : dotColor }}
+                  />
+                  <span>{branch.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* 3. Faixa de Resumo Financeiro do Caixa (Entradas / Saídas / Saldo) */}
         <div className="px-5 py-3.5 bg-stone-50/75 border-b border-stone-100 shrink-0 grid grid-cols-3 gap-2">
@@ -507,7 +586,17 @@ export const CaixaDetailSheet: React.FC<CaixaDetailSheetProps> = ({
                           {horaLabel ? ` às ${horaLabel}` : ''}
                         </span>
                         <span className="text-stone-300">·</span>
-                        <span className="tabular-nums text-stone-400">#{item.idLan}</span>
+                        <span className="tabular-nums text-stone-400 whitespace-nowrap">#{item.idLan}</span>
+                        {showInlineBranchName && item.nomeFilial && (
+                          <span className="inline-flex items-center gap-1 font-semibold text-stone-700 whitespace-nowrap">
+                            ·
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: getBranchColor(item.codFilial, branchColorMap) }}
+                            />
+                            {item.nomeFilial}
+                          </span>
+                        )}
 
                         {isTransferencia && (
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800">

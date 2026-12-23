@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { CompanyService } from '../services/companyService.js';
 import { AgentManager } from '../gateway/agentManager.js';
+import { fetchErpFiliaisRaw, invalidateBranchCache, normalizeAllowedFiliais } from '../services/branchService.js';
 import { readCurrentReleaseManifest, isVersionNewer } from './agentUpdates.js';
 import {
   BatchAgentUpdateResultDTO,
@@ -9,6 +10,7 @@ import {
   ErpFormaPagamentoDTO,
   ErpCaixaDTO,
   ErpTipoDocumentoDTO,
+  ErpFilialDTO,
   UserRole,
 } from '@ai-db/shared';
 import { authenticateToken, requireAdmin } from '../middleware/authMiddleware.js';
@@ -113,6 +115,7 @@ adminRouter.put('/companies/:slug/config', async (req: Request, res: Response) =
     }
 
     const updated = await companyService.updateCompanyConfig(slug, businessRules, name, req.user?.token);
+    invalidateBranchCache(slug);
     return res.json(updated);
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -267,6 +270,24 @@ adminRouter.get('/companies/:slug/erp-tipos-documento', async (req: Request, res
   }
 });
 
+// 7d. Buscar filiais cadastradas no Firebird do cliente (GFILIAL)
+adminRouter.get('/companies/:slug/erp-filiais', async (req: Request, res: Response) => {
+  try {
+    const slug = req.params.slug;
+    if (!agentManager.isAgentOnline(slug)) {
+      return res.status(503).json({
+        error: 'O agente local da empresa está offline. Conecte o servidor da loja para consultar as filiais.',
+      });
+    }
+
+    invalidateBranchCache(slug);
+    const filiais: ErpFilialDTO[] = await fetchErpFiliaisRaw(slug, { forceRefresh: true });
+    return res.json({ success: true, count: filiais.length, data: filiais });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // 8. Teste de conexão e diagnóstico ao vivo com o Firebird
 adminRouter.post('/companies/:slug/test-connection', async (req: Request, res: Response) => {
   try {
@@ -315,12 +336,18 @@ adminRouter.get('/companies/:slug/users', async (req: Request, res: Response) =>
 adminRouter.post('/companies/:slug/invites', async (req: Request, res: Response) => {
   try {
     const slug = req.params.slug;
-    const { email, role, erpVendedorId } = req.body || {};
+    const { email, role, erpVendedorId, allowedFiliais } = req.body || {};
     if (!email || !role) {
       return res.status(400).json({ error: 'Campos email e role são obrigatórios.' });
     }
 
-    const invite = await companyService.createCompanyInvite(slug, email, role as UserRole, erpVendedorId);
+    const invite = await companyService.createCompanyInvite(
+      slug,
+      email,
+      role as UserRole,
+      erpVendedorId,
+      normalizeAllowedFiliais(allowedFiliais)
+    );
     return res.status(201).json({ success: true, data: invite });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -342,12 +369,17 @@ adminRouter.delete('/companies/:slug/invites/:inviteId', async (req: Request, re
 adminRouter.put('/users/:userId/role', async (req: Request, res: Response) => {
   try {
     const { userId } = req.params;
-    const { role, erpVendedorId } = req.body || {};
+    const { role, erpVendedorId, allowedFiliais } = req.body || {};
     if (!role) {
       return res.status(400).json({ error: 'Campo role é obrigatório.' });
     }
 
-    const updated = await companyService.updateUserRole(userId, role as UserRole, erpVendedorId);
+    const updated = await companyService.updateUserRole(
+      userId,
+      role as UserRole,
+      erpVendedorId,
+      normalizeAllowedFiliais(allowedFiliais)
+    );
     return res.json({ success: true, data: updated });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });

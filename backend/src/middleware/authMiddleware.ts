@@ -9,6 +9,7 @@ export interface AuthenticatedUser {
   role: UserRole;
   companyId?: string | null;
   erpVendedorId?: string | null;
+  allowedFiliais?: number[] | null;
   profile?: UserProfileDTO | null;
   token: string;
 }
@@ -65,6 +66,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
       role,
       companyId: profile?.companyId || null,
       erpVendedorId: profile?.erpVendedorId || null,
+      allowedFiliais: profile?.allowedFiliais ?? null,
       profile,
       token,
     };

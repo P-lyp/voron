@@ -1,13 +1,13 @@
 {
   "name": "Voron - Agente Local",
-  "version": "3.3.1",
-  "sha256": "7258875ba3bf58154eb67fc186be0dec3fdda5bd7d8249fafe8fd17bc809f749",
-  "sizeBytes": 131505,
-  "releaseDate": "2026-12-21T19:54:41.172Z",
+  "version": "3.3.2",
+  "sha256": "5a49dd0bfc85a0c39bcb5894aa4fbf329700368c23182f237474c09020619fd1",
+  "sizeBytes": 133456,
+  "releaseDate": "2026-12-23T18:16:35.179Z",
   "isMandatory": false,
   "downloadUrl": "/api/agent/update/download",
   "changelog": [
-    "Release Voron - Agente Local v3.3.1",
+    "Release Voron - Agente Local v3.3.2",
     "Compatibilidade nativa com Firebird 5.0 (TGA.FDB)",
     "Suporte a auto-update atomico com rollback seguro e healthcheck",
     "Executavel VoronTray e servico Voron aprimorados"

@@ -2,13 +2,14 @@ import { Router, Request, Response } from 'express';
 import { askCopilot, askCopilotStream } from '../ai/copilot.js';
 import { chatRateLimiter } from '../middleware/rateLimiter.js';
 import { CompanyService } from '../services/companyService.js';
+import { resolveUserBranchScope } from '../services/branchService.js';
 import { authenticateToken, requireCompanyAccess } from '../middleware/authMiddleware.js';
 import { ChatStreamEvent, CopilotMode } from '@ai-db/shared';
 
 export const chatRouter = Router();
 
 function resolveChatContext(req: Request) {
-  const { message, companyId, history, mode } = req.body;
+  const { message, companyId, history, mode, codFilial } = req.body;
   const targetCompany =
     companyId || req.user?.companyId || process.env.DEFAULT_COMPANY_ID || 'empresa-piloto-001';
 
@@ -26,6 +27,7 @@ function resolveChatContext(req: Request) {
     effectiveRole,
     effectiveVendedorId,
     effectiveMode,
+    requestedCodFilial: codFilial,
   };
 }
 
@@ -36,8 +38,15 @@ chatRouter.post(
   requireCompanyAccess,
   chatRateLimiter.middleware(),
   async (req: Request, res: Response) => {
-    const { message, history, targetCompany, effectiveRole, effectiveVendedorId, effectiveMode } =
-      resolveChatContext(req);
+    const {
+      message,
+      history,
+      targetCompany,
+      effectiveRole,
+      effectiveVendedorId,
+      effectiveMode,
+      requestedCodFilial,
+    } = resolveChatContext(req);
 
     if (!message || typeof message !== 'string') {
       return res.status(400).json({ error: 'Campo "message" obrigatório.' });
@@ -53,6 +62,16 @@ chatRouter.post(
       });
     }
 
+    const branchScope = company
+      ? await resolveUserBranchScope(req.user, company, requestedCodFilial)
+      : undefined;
+    if (branchScope?.forbidden) {
+      return res.status(403).json({
+        error: 'FORBIDDEN_BRANCH_ACCESS',
+        message: branchScope.errorMessage || 'Sem permissão para acessar dados desta filial.',
+      });
+    }
+
     try {
       const response = await askCopilot(
         message,
@@ -60,7 +79,8 @@ chatRouter.post(
         history,
         effectiveRole,
         effectiveVendedorId,
-        effectiveMode
+        effectiveMode,
+        branchScope
       );
       return res.json(response);
     } catch (err: any) {
@@ -77,8 +97,15 @@ chatRouter.post(
   requireCompanyAccess,
   chatRateLimiter.middleware(),
   async (req: Request, res: Response) => {
-    const { message, history, targetCompany, effectiveRole, effectiveVendedorId, effectiveMode } =
-      resolveChatContext(req);
+    const {
+      message,
+      history,
+      targetCompany,
+      effectiveRole,
+      effectiveVendedorId,
+      effectiveMode,
+      requestedCodFilial,
+    } = resolveChatContext(req);
 
     if (!message || typeof message !== 'string') {
       return res.status(400).json({ error: 'Campo "message" obrigatório.' });
@@ -91,6 +118,16 @@ chatRouter.post(
       return res.status(403).json({
         error: 'COMPANY_SUSPENDED',
         message: statusCheck.reason,
+      });
+    }
+
+    const branchScope = company
+      ? await resolveUserBranchScope(req.user, company, requestedCodFilial)
+      : undefined;
+    if (branchScope?.forbidden) {
+      return res.status(403).json({
+        error: 'FORBIDDEN_BRANCH_ACCESS',
+        message: branchScope.errorMessage || 'Sem permissão para acessar dados desta filial.',
       });
     }
 
@@ -119,7 +156,8 @@ chatRouter.post(
         effectiveRole,
         effectiveVendedorId,
         writeEvent,
-        effectiveMode
+        effectiveMode,
+        branchScope
       );
     } catch (err: any) {
       console.error('[Chat Stream] Erro durante streaming:', err.message);

@@ -34,6 +34,7 @@ import {
   Search,
   Wallet,
   Info,
+  Building2,
 } from 'lucide-react';
 import {
   CompanyDTO,
@@ -47,6 +48,8 @@ import {
   ErpFormaPagamentoDTO,
   ErpCaixaDTO,
   ErpTipoDocumentoDTO,
+  ErpFilialDTO,
+  FilialConfigItem,
   DEFAULT_DASHBOARD_CARDS,
   DashboardCardConfigItem,
   DashboardCardId,
@@ -59,6 +62,7 @@ import {
   fetchErpFormasPagamento,
   fetchErpCaixas,
   fetchErpTiposDocumento,
+  fetchErpFiliais,
   testCompanyConnection,
   fetchCompanyTokens,
   createCompanyToken,
@@ -78,6 +82,7 @@ interface CompanyConfigModalProps {
 
 type TabKey =
   | 'movimentos'
+  | 'filiais'
   | 'itens'
   | 'cards'
   | 'cadastro_clientes'
@@ -325,6 +330,11 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   const [tiposDocError, setTiposDocError] = useState<string | null>(null);
   const [searchTipoDoc, setSearchTipoDoc] = useState('');
 
+  // Estados de Filiais no ERP (GFILIAL)
+  const [erpFiliais, setErpFiliais] = useState<ErpFilialDTO[]>([]);
+  const [isLoadingFiliais, setIsLoadingFiliais] = useState(false);
+  const [filiaisError, setFiliaisError] = useState<string | null>(null);
+
   // Diagnóstico
   const [diagResult, setDiagResult] = useState<{
     online: boolean;
@@ -424,6 +434,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   const [newInviteEmail, setNewInviteEmail] = useState('');
   const [newInviteRole, setNewInviteRole] = useState<UserRole>('vendedor');
   const [newInviteVendedorId, setNewInviteVendedorId] = useState('');
+  const [newInviteAllowedFiliais, setNewInviteAllowedFiliais] = useState<number[]>([]);
   const [isCreatingInvite, setIsCreatingInvite] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviteSuccess, setInviteSuccess] = useState<string | null>(null);
@@ -431,20 +442,116 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   const loadUsersAndInvites = async () => {
     setIsLoadingUsers(true);
     try {
-      const [resUsers, resVendedores] = await Promise.all([
+      const [resUsers, resVendedores, resFiliais] = await Promise.all([
         fetchCompanyUsersAndInvites(company.slug),
         fetchErpVendedores(company.slug).catch(() => ({ data: [] })),
+        fetchErpFiliais(company.slug).catch(() => ({ data: [] })),
       ]);
       setUsers(resUsers.users || []);
       setInvites(resUsers.invites || []);
       if (resVendedores.data) {
         setErpVendedores(resVendedores.data);
       }
+      if (resFiliais.data && resFiliais.data.length > 0) {
+        setErpFiliais(resFiliais.data);
+      }
     } catch (err: any) {
       console.error('Erro ao carregar usuários:', err);
     } finally {
       setIsLoadingUsers(false);
     }
+  };
+
+  const handleLoadErpFiliais = async () => {
+    setIsLoadingFiliais(true);
+    setFiliaisError(null);
+    try {
+      const res = await fetchErpFiliais(company.slug);
+      const list = res.data || [];
+      setErpFiliais(list);
+      // Mescla com apelidos e status já configurados
+      setRules((prev) => {
+        const existingItems = prev.filiais?.itens || [];
+        const existingMap = new Map<number, FilialConfigItem>();
+        for (const it of existingItems) {
+          existingMap.set(Number(it.codfilial), it);
+        }
+        const merged: FilialConfigItem[] = list.map((ef) => {
+          const prevItem = existingMap.get(ef.codfilial);
+          return {
+            codfilial: ef.codfilial,
+            nomeErp: ef.nomeFantasia || ef.nome || `Filial ${ef.codfilial}`,
+            apelido: prevItem?.apelido || '',
+            ativa: prevItem?.ativa !== undefined ? prevItem.ativa : true,
+          };
+        });
+        // Mantém itens antigos que eventualmente não vieram no retorno
+        for (const old of existingItems) {
+          if (!merged.some((m) => m.codfilial === Number(old.codfilial))) {
+            merged.push(old);
+          }
+        }
+        merged.sort((a, b) => a.codfilial - b.codfilial);
+        return {
+          ...prev,
+          filiais: {
+            habilitado: prev.filiais?.habilitado !== undefined ? prev.filiais.habilitado : true,
+            itens: merged,
+          },
+        };
+      });
+    } catch (err: any) {
+      setFiliaisError(err.message || 'Falha ao consultar filiais no ERP.');
+    } finally {
+      setIsLoadingFiliais(false);
+    }
+  };
+
+  const getBranchOptionsForAdmin = (): Array<{ codfilial: number; label: string; cidade?: string | null }> => {
+    const map = new Map<number, { codfilial: number; label: string; cidade?: string | null }>();
+    for (const ef of erpFiliais) {
+      map.set(ef.codfilial, {
+        codfilial: ef.codfilial,
+        label: ef.nomeFantasia || ef.nome || `Filial ${ef.codfilial}`,
+        cidade: ef.cidade,
+      });
+    }
+    for (const cfg of rules.filiais?.itens || []) {
+      const cod = Number(cfg.codfilial);
+      if (!Number.isInteger(cod) || cod <= 0) continue;
+      const existing = map.get(cod);
+      map.set(cod, {
+        codfilial: cod,
+        label: cfg.apelido?.trim() || existing?.label || cfg.nomeErp || `Filial ${cod}`,
+        cidade: existing?.cidade,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.codfilial - b.codfilial);
+  };
+
+  const handleUpdateFilialItem = (codfilial: number, patch: Partial<FilialConfigItem>) => {
+    setRules((prev) => {
+      const currentItems = [...(prev.filiais?.itens || [])];
+      const idx = currentItems.findIndex((it) => Number(it.codfilial) === codfilial);
+      if (idx >= 0) {
+        currentItems[idx] = { ...currentItems[idx], ...patch };
+      } else {
+        currentItems.push({
+          codfilial,
+          apelido: '',
+          ativa: true,
+          ...patch,
+        });
+      }
+      currentItems.sort((a, b) => a.codfilial - b.codfilial);
+      return {
+        ...prev,
+        filiais: {
+          habilitado: prev.filiais?.habilitado !== undefined ? prev.filiais.habilitado : true,
+          itens: currentItems,
+        },
+      };
+    });
   };
 
   const handleCreateInvite = async (e: React.FormEvent) => {
@@ -458,11 +565,13 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
         company.slug,
         newInviteEmail.trim(),
         newInviteRole,
-        newInviteVendedorId || undefined
+        newInviteVendedorId || undefined,
+        newInviteAllowedFiliais.length > 0 ? newInviteAllowedFiliais : null
       );
       setInvites((prev) => [res.data, ...prev.filter((i) => i.id !== res.data.id)]);
       setNewInviteEmail('');
       setNewInviteVendedorId('');
+      setNewInviteAllowedFiliais([]);
       setInviteSuccess('Convite registrado! Quando o usuário se cadastrar, terá acesso imediato.');
       setTimeout(() => setInviteSuccess(null), 4000);
       loadUsersAndInvites();
@@ -483,13 +592,25 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
     }
   };
 
-  const handleUpdateUserRole = async (userId: string, newRole: UserRole, erpVendedorId?: string) => {
+  const handleUpdateUserRole = async (
+    userId: string,
+    newRole: UserRole,
+    erpVendedorId?: string,
+    allowedFiliais?: number[] | null
+  ) => {
     try {
-      const res = await updateUserRole(userId, newRole, erpVendedorId);
+      const res = await updateUserRole(userId, newRole, erpVendedorId, allowedFiliais);
       setUsers((prev) => prev.map((u) => (u.id === userId ? res.data : u)));
     } catch (err: any) {
       alert(err.message || 'Erro ao atualizar papel do usuário');
     }
+  };
+
+  const handleToggleUserFilial = (user: UserProfileDTO, codfilial: number) => {
+    const current = Array.isArray(user.allowedFiliais) ? [...user.allowedFiliais] : [];
+    const exists = current.includes(codfilial);
+    const next = exists ? current.filter((c) => c !== codfilial) : [...current, codfilial].sort((a, b) => a - b);
+    handleUpdateUserRole(user.id, user.role, user.erpVendedorId || undefined, next.length > 0 ? next : null);
   };
 
   const handleCopyActivationCode = () => {
@@ -504,6 +625,12 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
   useEffect(() => {
     if (activeTab === 'usuarios') {
       loadUsersAndInvites();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'filiais' && erpFiliais.length === 0) {
+      handleLoadErpFiliais();
     }
   }, [activeTab]);
 
@@ -882,6 +1009,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
           >
             {[
               { key: 'movimentos', label: 'Movimentos ERP', icon: Sliders },
+              { key: 'filiais', label: 'Filiais', icon: Building2 },
               { key: 'itens', label: 'Itens & Estoque', icon: Package },
               { key: 'cards', label: 'Visão Geral', icon: LayoutDashboard },
               { key: 'cadastro_clientes', label: 'Cadastro de Clientes', icon: UserPlus },
@@ -1163,6 +1291,170 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
 
           {/* ============================================================== */}
           {/* ABA: ITENS, PREÇOS E ESTOQUE                                   */}
+          {/* ============================================================== */}
+          {/* ============================================================== */}
+          {/* ABA: FILIAIS (DETECÇÃO AUTOMÁTICA + APELIDOS)                  */}
+          {/* ============================================================== */}
+          {activeTab === 'filiais' && (
+            <div className="space-y-6">
+              <div className="bg-emerald-50/70 border border-emerald-900/10 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-bold text-[#0f291e] flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-emerald-800" />
+                    <span>Filiais do ERP (Detecção Automática)</span>
+                  </h4>
+                  <p className="text-[11px] text-stone-600 mt-0.5 leading-relaxed">
+                    As unidades ativas são lidas diretamente da tabela <code className="font-mono font-semibold">GFILIAL</code>. Você pode definir apelidos curtos para facilitar a leitura no app mobile.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLoadErpFiliais}
+                  disabled={isLoadingFiliais}
+                  className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 active:scale-95 transition-all min-h-[44px] shrink-0 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingFiliais ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingFiliais ? 'Buscando...' : 'Buscar Filiais no Firebird'}</span>
+                </button>
+              </div>
+
+              {filiaisError && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-700 p-3.5 rounded-xl text-xs flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{filiaisError}</span>
+                </div>
+              )}
+
+              {/* Toggle Global do Seletor Multi-Filial */}
+              <div className="bg-white border border-stone-200/90 rounded-2xl p-5 flex items-center justify-between gap-4 shadow-xs">
+                <div>
+                  <h5 className="text-xs font-bold text-[#0f291e]">
+                    Habilitar seletor multi-filial no App
+                  </h5>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    Quando ativo e houver 2 ou mais filiais liberadas, o usuário pode alternar entre Todas as filiais ou uma unidade específica no Painel e Produtos.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={rules.filiais?.habilitado !== false}
+                  onClick={() =>
+                    setRules((prev) => ({
+                      ...prev,
+                      filiais: {
+                        habilitado: prev.filiais?.habilitado === false ? true : false,
+                        itens: prev.filiais?.itens || [],
+                      },
+                    }))
+                  }
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    rules.filiais?.habilitado !== false ? 'bg-emerald-700' : 'bg-stone-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      rules.filiais?.habilitado !== false ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Lista de Filiais com Apelido e Ativa */}
+              <div className="bg-white border border-stone-200/90 rounded-2xl overflow-hidden shadow-xs">
+                <div className="px-5 py-3.5 border-b border-stone-100 bg-stone-50/70 flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#0f291e]">
+                    Unidades encontradas ({getBranchOptionsForAdmin().length})
+                  </span>
+                  <span className="text-[11px] text-stone-500">
+                    Clique em &ldquo;Salvar Alterações&rdquo; no rodapé para aplicar
+                  </span>
+                </div>
+
+                {isLoadingFiliais && getBranchOptionsForAdmin().length === 0 ? (
+                  <div className="p-8 text-center text-xs text-stone-500">
+                    Consultando filiais no Firebird...
+                  </div>
+                ) : getBranchOptionsForAdmin().length === 0 ? (
+                  <div className="p-8 text-center text-xs text-stone-500">
+                    Nenhuma filial carregada ainda. Verifique se o agente local está online e clique em &ldquo;Buscar Filiais no Firebird&rdquo;.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-stone-100">
+                    {getBranchOptionsForAdmin().map((opt) => {
+                      const erpRow = erpFiliais.find((e) => e.codfilial === opt.codfilial);
+                      const cfgItem = (rules.filiais?.itens || []).find(
+                        (it) => Number(it.codfilial) === opt.codfilial
+                      );
+                      const isAtiva = cfgItem?.ativa !== false;
+                      const nomeOriginal = erpRow?.nomeFantasia || cfgItem?.nomeErp || opt.label;
+
+                      return (
+                        <div
+                          key={opt.codfilial}
+                          className={`p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center gap-3 ${
+                            isAtiva ? 'bg-white' : 'bg-stone-50/80 opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0f3928] font-bold text-xs flex items-center justify-center shrink-0 tabular-nums">
+                              #{opt.codfilial}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-stone-900 truncate">
+                                {nomeOriginal}
+                              </div>
+                              <div className="text-[11px] text-stone-500 truncate">
+                                {erpRow?.cidade ? `${erpRow.cidade} · ` : ''}Código ERP: {opt.codfilial}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 sm:w-[360px] shrink-0">
+                            <div className="flex-1 min-w-0">
+                              <label className="sr-only">Apelido no App para Filial {opt.codfilial}</label>
+                              <input
+                                type="text"
+                                value={cfgItem?.apelido || ''}
+                                onChange={(e) =>
+                                  handleUpdateFilialItem(opt.codfilial, {
+                                    nomeErp: nomeOriginal,
+                                    apelido: e.target.value,
+                                  })
+                                }
+                                placeholder="Apelido no app (ex: Matriz)"
+                                className="w-full min-h-[44px] px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-700/20 focus:bg-white"
+                              />
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateFilialItem(opt.codfilial, {
+                                  nomeErp: nomeOriginal,
+                                  ativa: !isAtiva,
+                                })
+                              }
+                              className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold shrink-0 transition-all active:scale-95 cursor-pointer border ${
+                                isAtiva
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-stone-100 text-stone-500 border-stone-200'
+                              }`}
+                            >
+                              {isAtiva ? 'Ativa' : 'Oculta'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ============================================================== */}
+          {/* ABA 2: ITENS E ESTOQUE                                         */}
           {/* ============================================================== */}
           {activeTab === 'itens' && (
             <div className="space-y-6">
@@ -3239,6 +3531,50 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                     </select>
                   </div>
 
+                  {getBranchOptionsForAdmin().length > 1 && (
+                    <div className="sm:col-span-12 space-y-1.5 pt-1">
+                      <label className="text-[11px] font-bold text-stone-700">
+                        Filiais permitidas (deixe desmarcado para liberar todas)
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNewInviteAllowedFiliais([])}
+                          className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-all active:scale-95 cursor-pointer ${
+                            newInviteAllowedFiliais.length === 0
+                              ? 'bg-[#0f3928] text-white border-[#0f3928]'
+                              : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'
+                          }`}
+                        >
+                          Todas as filiais
+                        </button>
+                        {getBranchOptionsForAdmin().map((opt) => {
+                          const checked = newInviteAllowedFiliais.includes(opt.codfilial);
+                          return (
+                            <button
+                              key={opt.codfilial}
+                              type="button"
+                              onClick={() =>
+                                setNewInviteAllowedFiliais((prev) =>
+                                  prev.includes(opt.codfilial)
+                                    ? prev.filter((c) => c !== opt.codfilial)
+                                    : [...prev, opt.codfilial].sort((a, b) => a - b)
+                                )
+                              }
+                              className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-all active:scale-95 cursor-pointer ${
+                                checked
+                                  ? 'bg-emerald-100 text-emerald-950 border-emerald-400'
+                                  : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'
+                              }`}
+                            >
+                              #{opt.codfilial} {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="sm:col-span-12 flex justify-end pt-1">
                     <button
                       type="submit"
@@ -3273,6 +3609,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                           <tr>
                             <th className="py-3 px-4">Nome / E-mail</th>
                             <th className="py-3 px-4">Cargo Atual</th>
+                            <th className="py-3 px-4">Filiais Liberadas</th>
                             <th className="py-3 px-4">Vendedor Firebird</th>
                             <th className="py-3 px-4 text-right">Ação</th>
                           </tr>
@@ -3287,13 +3624,64 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                               <td className="py-3 px-4">
                                 <select
                                   value={u.role}
-                                  onChange={(e) => handleUpdateUserRole(u.id, e.target.value as UserRole, u.erpVendedorId || undefined)}
+                                  onChange={(e) =>
+                                    handleUpdateUserRole(
+                                      u.id,
+                                      e.target.value as UserRole,
+                                      u.erpVendedorId || undefined,
+                                      u.allowedFiliais ?? null
+                                    )
+                                  }
                                   className="px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs font-semibold bg-white text-stone-800 focus:ring-1 focus:ring-emerald-700"
                                 >
                                   <option value="diretor">Diretor</option>
                                   <option value="gerente">Gerente</option>
                                   <option value="vendedor">Vendedor</option>
                                 </select>
+                              </td>
+                              <td className="py-3 px-4">
+                                {getBranchOptionsForAdmin().length > 1 ? (
+                                  <div className="flex flex-wrap gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateUserRole(
+                                          u.id,
+                                          u.role,
+                                          u.erpVendedorId || undefined,
+                                          null
+                                        )
+                                      }
+                                      className={`min-h-[36px] min-w-[48px] px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors active:scale-95 cursor-pointer ${
+                                        !u.allowedFiliais || u.allowedFiliais.length === 0
+                                          ? 'bg-[#0f3928] text-white border-[#0f3928]'
+                                          : 'bg-white text-stone-500 border-stone-200 hover:bg-stone-50'
+                                      }`}
+                                    >
+                                      Todas
+                                    </button>
+                                    {getBranchOptionsForAdmin().map((opt) => {
+                                      const active = Boolean(u.allowedFiliais?.includes(opt.codfilial));
+                                      return (
+                                        <button
+                                          key={opt.codfilial}
+                                          type="button"
+                                          onClick={() => handleToggleUserFilial(u, opt.codfilial)}
+                                          className={`min-h-[36px] min-w-[40px] px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors active:scale-95 cursor-pointer ${
+                                            active
+                                              ? 'bg-emerald-100 text-emerald-950 border-emerald-300'
+                                              : 'bg-white text-stone-500 border-stone-200 hover:bg-stone-50'
+                                          }`}
+                                          title={opt.label}
+                                        >
+                                          #{opt.codfilial}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-stone-400">Todas</span>
+                                )}
                               </td>
                               <td className="py-3 px-4 text-[11px] text-stone-600 font-mono">
                                 {u.erpVendedorId ? (
@@ -3331,6 +3719,7 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                         <tr>
                           <th className="py-2.5 px-4">E-mail Convidado</th>
                           <th className="py-2.5 px-4">Cargo Pré-definido</th>
+                          <th className="py-2.5 px-4">Filiais</th>
                           <th className="py-2.5 px-4">Vendedor Firebird</th>
                           <th className="py-2.5 px-4 text-right">Cancelar</th>
                         </tr>
@@ -3340,6 +3729,11 @@ export const CompanyConfigModal: React.FC<CompanyConfigModalProps> = ({
                           <tr key={inv.id} className="hover:bg-amber-50/50">
                             <td className="py-3 px-4 font-mono font-medium text-stone-800">{inv.email}</td>
                             <td className="py-3 px-4 capitalize font-semibold text-stone-700">{inv.role}</td>
+                            <td className="py-3 px-4 text-[11px] text-stone-600">
+                              {inv.allowedFiliais && inv.allowedFiliais.length > 0
+                                ? inv.allowedFiliais.map((c) => `#${c}`).join(', ')
+                                : 'Todas'}
+                            </td>
                             <td className="py-3 px-4 text-[11px] text-stone-600 font-mono">
                               {inv.erpVendedorId || '—'}
                             </td>

@@ -8,11 +8,17 @@ import { isDemoMode } from '../demo/demoMode.js';
 
 interface ItemsScreenProps {
   companyId?: string;
+  selectedFilial?: number | null;
+  activeBranchLabel?: string | null;
 }
 
 type FiltroEstoque = 'todos' | 'com_estoque' | 'sem_estoque';
 
-export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-piloto-001' }) => {
+export const ItemsScreen: React.FC<ItemsScreenProps> = ({
+  companyId = 'empresa-piloto-001',
+  selectedFilial = null,
+  activeBranchLabel = null,
+}) => {
   const allowEmptyCatalog = isDemoMode();
   const [busca, setBusca] = useState('');
   const [debouncedBusca, setDebouncedBusca] = useState('');
@@ -60,7 +66,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
       setErrorMessage(null);
 
       try {
-        const res = await fetchItems(companyId, debouncedBusca, filtro, 40, controller.signal);
+        const res = await fetchItems(companyId, debouncedBusca, filtro, 40, controller.signal, selectedFilial);
         if (controller.signal.aborted) return;
         startTransition(() => {
           setItems(res.items || []);
@@ -78,7 +84,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
         }
       }
     },
-    [companyId, debouncedBusca, filtro, allowEmptyCatalog]
+    [companyId, debouncedBusca, filtro, allowEmptyCatalog, selectedFilial]
   );
 
   // Consulta quando houver termo de busca (ou imediatamente no catálogo de demonstração)
@@ -93,7 +99,7 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
     return () => {
       fetchAbortRef.current?.abort();
     };
-  }, [debouncedBusca, filtro, carregarItens, allowEmptyCatalog]);
+  }, [debouncedBusca, filtro, selectedFilial, carregarItens, allowEmptyCatalog]);
 
   const handleClearSearch = () => {
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
@@ -213,7 +219,9 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
               "{debouncedBusca}"
             </span>
           ) : (
-            <span className="text-stone-400">Catálogo ativo</span>
+            <span className="text-stone-400">
+              {activeBranchLabel ? activeBranchLabel : 'Catálogo ativo'}
+            </span>
           )}
         </div>
       )}
@@ -418,6 +426,34 @@ export const ItemsScreen: React.FC<ItemsScreenProps> = ({ companyId = 'empresa-p
                       )}
                     </div>
                   </div>
+
+                  {/* Linha 4: Distribuição de estoque por filial (apenas no consolidado multi-filial) */}
+                  {selectedFilial === null && item.saldosPorFilial && item.saldosPorFilial.length > 1 && (
+                    <div className="pt-1.5 border-t border-stone-100/70 flex items-center gap-x-2 gap-y-0.5 flex-wrap text-[11px] text-stone-500">
+                      {item.saldosPorFilial.map((bf, idx) => {
+                        const qty = mostrarFisico ? bf.saldoFisico : bf.saldoFiscal;
+                        return (
+                          <React.Fragment key={bf.codfilial}>
+                            {idx > 0 && <span className="text-stone-300">·</span>}
+                            <span className="tabular-nums">
+                              <span className="text-stone-500">{bf.nomeFilial}:</span>{' '}
+                              <strong
+                                className={`font-semibold ${
+                                  qty > 0
+                                    ? 'text-emerald-800'
+                                    : qty < 0
+                                    ? 'text-rose-700'
+                                    : 'text-stone-400'
+                                }`}
+                              >
+                                {formatSaldo(qty)}
+                              </strong>
+                            </span>
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </ViewTransition>
             );
